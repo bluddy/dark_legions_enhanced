@@ -65,7 +65,7 @@ use dl_sim::battle::{
     battle_input, BattleState, BATTLE_START, INPUT_HELD_MASK,
 };
 use dl_sim::combat::{
-    arena_assets_for_terrain, combat_sync_to_unit,
+    arena_assets_for_terrain, arena_variant, combat_sync_to_unit,
     resolve_combat_outcome, ArenaWalkability, CombatOutcome, Combatant,
 };
 use dl_sim::movement::{reachable_tiles, remove_unit, MoveOutcome};
@@ -1390,7 +1390,7 @@ impl PlayingState {
             Some(d) => (d.terrain, d.variant),
             None => (
                 check_aura_or_terrain(&self.session.board, tile_x, tile_y),
-                ((tile_x.unsigned_abs() + tile_y.unsigned_abs()) % 6) as u8,
+                arena_variant(tile_x, tile_y),
             ),
         };
         let (amp_name, barren_num, remap_kind) = arena_assets_for_terrain(terrain_idx, variant);

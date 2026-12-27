@@ -38,3 +38,4 @@ comments use (`BF-n`).
 | 32 | Computer | It counted unseen Phantoms when deciding to turn to stone or go nova. |
 | 33 | Computer | It shot, charged and sent waves into trees and rocks. |
 | 34 | Battles | Fast shots could jump over a foe, mostly on diagonals. |
+| 35 | Battles | Only six of each terrain's ten arenas were ever used. |

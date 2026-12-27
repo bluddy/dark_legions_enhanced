@@ -20,7 +20,7 @@ use crate::shop::{answer, draw_notice};
 use crate::viewport::Framebuffer;
 
 /// What two builds must share to play together.
-const VERSION: u16 = 12;
+const VERSION: u16 = 13;
 /// Marks, in the greeting, a side that is on the debug fight screen.
 const DEBUG: u8 = 0x80;
 

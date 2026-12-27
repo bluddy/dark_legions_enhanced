@@ -776,7 +776,6 @@ impl DebugFight {
             let value = match i {
                 0 => TERRAINS[self.terrain as usize].to_string(),
                 // The game itself only ever picks the first six.
-                1 if self.variant >= 6 => format!("{} (UNUSED BY THE GAME)", self.variant),
                 1 => self.variant.to_string(),
                 2 => TIMES[self.time as usize].to_string(),
                 _ => self.level.to_string(),

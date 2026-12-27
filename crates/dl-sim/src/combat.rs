@@ -140,6 +140,12 @@ pub fn combat_sync_to_unit(c: &Combatant, unit: &mut Unit) {
     unit.raw[0x0A] = c.stamina_regen_delay;
 }
 
+/// Which of a terrain's ten arenas is fought on, for an attack on the square `(x, y)`. The
+/// original takes `(x + y) % 6` (`0x387C5`), so never sees maps 6 to 9 (BF-35).
+pub fn arena_variant(x: i16, y: i16) -> u8 {
+    ((x.unsigned_abs() + y.unsigned_abs()) % 10) as u8
+}
+
 /// Maps OG terrain index (`0..=5`, from `check_aura_or_terrain`) + variant (`0..=9`)
 /// to `(amp_filename, barren_gif_1_to_4, remap_kind)` (`combat_arena_amp_read` `0x22AF0`, `off_1F640`, `off_1F658`, `byte_97FE4`).
 pub fn arena_assets_for_terrain(terrain_idx: u8, variant: u8) -> (String, usize, usize) {
@@ -414,6 +420,12 @@ mod tests {
             zombie: false,
             act: Default::default(),
         }
+    }
+
+    #[test]
+    fn every_arena_of_a_terrain_is_fought_on() {
+        let seen: std::collections::BTreeSet<u8> = (0..10).map(|x| arena_variant(x, 3)).collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
     }
 
     #[test]
