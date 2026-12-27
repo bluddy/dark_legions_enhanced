@@ -30,5 +30,6 @@ pub mod templar;
 pub mod thief;
 pub mod troll;
 pub mod tune;
+pub mod tiles;
 pub mod turn;
 pub mod unit;
