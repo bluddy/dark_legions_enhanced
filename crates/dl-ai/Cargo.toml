@@ -1,0 +1,9 @@
+[package]
+name = "dl-ai"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dl-assets = { path = "../dl-assets" }
+dl-net = { path = "../dl-net" }
+dl-sim = { path = "../dl-sim" }

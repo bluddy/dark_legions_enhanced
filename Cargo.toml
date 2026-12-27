@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dl-assets",
+    "crates/dl-sim",
+    "crates/dl-ai",
+    "crates/dl-net",
+    "crates/dl-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# The pictures and the music are made a pixel and a sample at a time, which unoptimised
+# is too slow to play with: a screen with large pictures took over a tenth of a second.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+lto = true
+strip = true

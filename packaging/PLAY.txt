@@ -1,0 +1,20 @@
+DARK LEGIONS ENHANCED
+
+You need the files of the original Dark Legions (1994). They are not included.
+
+1. Copy the original game's data folder (the one with DL.EXE and the .GIF files in it)
+   next to this program and name it "game" -- or leave it where it is and choose it
+   with GAME DATA DIR in the launcher. On Linux and macOS the names of the game's files
+   must be in capitals, as on the original disks.
+2. Run dark-legions (dark-legions.exe on Windows).
+
+Windows: the program is not signed. If SmartScreen stops it, choose "More info",
+then "Run anyway".
+
+macOS: the program is not signed. In Terminal, in this folder:
+    xattr -dr com.apple.quarantine .
+    ./dark-legions
+
+Linux: needs ALSA for sound, and an X11 or Wayland desktop.
+
+Settings are kept in dl_launcher.cfg in this folder.

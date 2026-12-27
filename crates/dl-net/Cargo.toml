@@ -1,0 +1,7 @@
+[package]
+name = "dl-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dl-sim = { path = "../dl-sim" }

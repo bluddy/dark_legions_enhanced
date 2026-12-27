@@ -1,0 +1,34 @@
+//! Core simulation crate for Dark Legions (`Unit`, strategic board, combat).
+
+pub mod battle;
+pub mod hit_tables;
+pub mod fighter;
+pub mod art;
+pub mod demon;
+pub mod fire;
+pub mod berserker;
+pub mod conjurer;
+pub mod illusionist;
+pub mod orc;
+pub mod phantom;
+pub mod vampire;
+pub mod water;
+pub mod wizard;
+pub mod wraith;
+pub mod board;
+pub mod board_ext;
+pub mod combat;
+pub mod movement;
+pub mod orders;
+pub mod placement;
+pub mod specials;
+pub mod templates;
+pub mod traps;
+pub mod seer;
+pub mod splash;
+pub mod templar;
+pub mod thief;
+pub mod troll;
+pub mod tune;
+pub mod turn;
+pub mod unit;

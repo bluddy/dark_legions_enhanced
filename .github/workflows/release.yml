@@ -1,0 +1,85 @@
+# Builds the game for Windows, Linux and macOS. A pushed tag such as v1.0.0 also publishes
+# the packages as a release. Run by hand, it only builds them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          # An older system, so that the program runs on older ones too.
+          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the sound library
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Add the target
+        run: rustup target add ${{ matrix.target }}
+
+      # The other crates' tests need the original game's files.
+      - name: Test what needs no game data
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p dl-ai -p dl-net
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # On Windows, no separate C runtime to install.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+
+      - name: Package
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME//\//-}"
+          dir="dark-legions-$version-${{ matrix.name }}"
+          mkdir -p "$dir/docs" dist
+          cp target/${{ matrix.target }}/release/dark-legions* "$dir/"
+          rm -f "$dir"/*.d "$dir"/*.pdb
+          cp -r soundfont "$dir/"
+          cp docs/*.md "$dir/docs/"
+          cp packaging/PLAY.txt README.md LICENSE-MIT LICENSE-APACHE "$dir/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "dist/$dir.zip" "$dir"
+          else
+            tar czf "dist/$dir.tar.gz" "$dir"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

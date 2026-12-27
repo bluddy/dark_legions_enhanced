@@ -1,0 +1,6 @@
+target/
+# The original game's files are not ours to publish
+game/
+# Written where the game is run: settings, with paths on that computer, and debug tuning
+dl_launcher.cfg
+balance_debug.txt*
