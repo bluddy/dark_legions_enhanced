@@ -1223,6 +1223,7 @@ mod tests {
             ground.map_or(class != 3 && class != 6, |g| u32::from(g) == class as u32)
                 && state.unit_at(x, y).is_none()
                 && state.board.trap_at(x, y) == Some(0)
+                && !state.board.object_at(x as i16, y as i16)
         };
         let rows = (h - h / 4 - 1)..(h - 3);
         rows.flat_map(|y| (3..w - 3).map(move |x| (x, y))).find(|&(x, y)| fits(x, y)).expect("such a tile")

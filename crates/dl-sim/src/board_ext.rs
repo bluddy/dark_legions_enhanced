@@ -490,15 +490,13 @@ pub fn check_invisibility_or_solo(board: &mut StrategicBoard, player: usize, slo
     }
 }
 
-/// Scans `3x3` for neutral/P2 aura unit, returning `5` or `terrain_class - 1` (`board_check_aura_or_terrain` `0x38DFC`).
+/// Which of the six kinds of arena a fight on `(x, y)` is in (`board_check_aura_or_terrain`
+/// `0x38DFC`): the forest if a tree or a rock stands next to the square or on it, else by the ground.
+/// Burnt stumps, numbered from 101, do not count.
 pub fn check_aura_or_terrain(board: &StrategicBoard, x: i16, y: i16) -> u8 {
-    for nx in (x - 1).max(0)..=(x + 1).min(board.width as i16 - 1) {
-        for ny in (y - 1).max(0)..=(y + 1).min(board.height as i16 - 1) {
-            let occ = board.occupancy_at(nx as usize, ny as usize).unwrap_or(0);
-            if occ > 100 && occ <= 200 {
-                return 5;
-            }
-        }
+    let beside = |&(ox, oy, kind): &(u16, u16, u8)| (ox as i16 - x).abs() <= 1 && (oy as i16 - y).abs() <= 1 && kind < 101;
+    if board.neutral_objects.iter().any(beside) {
+        return 5;
     }
     terrain_class(board.terrain_at(x as usize, y as usize).unwrap_or(0)).saturating_sub(1)
 }
@@ -685,6 +683,19 @@ mod tests {
             time_of_day: 0,
             computer_level: 2,
         }
+    }
+
+    #[test]
+    fn a_tree_beside_the_square_makes_a_forest_of_it_and_an_army_does_not() {
+        let map = dl_assets::map::StrategicMap { width: 20, height: 20, terrain: vec![4; 10_000], objects: vec![dl_assets::map::MapObject { obj_type: 1, x: 5, y: 5 }] };
+        let mut board = StrategicBoard::from_map(&map).unwrap();
+        assert_eq!(board.neutral_objects, [(5, 5, 90)]);
+        let ground = terrain_class(4) - 1;
+        assert_eq!([check_aura_or_terrain(&board, 6, 6), check_aura_or_terrain(&board, 7, 5)], [5, ground]);
+        board.occupancy[10 * 100 + 10] = 101;
+        assert_eq!(check_aura_or_terrain(&board, 10, 10), ground, "a unit of the second player");
+        board.neutral_objects[0].2 = 101;
+        assert_eq!(check_aura_or_terrain(&board, 5, 5), ground, "a stump");
     }
 
     #[test]

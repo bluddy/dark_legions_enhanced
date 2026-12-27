@@ -232,7 +232,7 @@ impl GameSession {
         }
         let mut occupancy = self.board.occupancy.clone();
         occupancy.resize(10_000, 0);
-        for (slot, &(x, y, char_type)) in self.board.neutral_objects.iter().enumerate().take(100) {
+        for (slot, &(x, y, char_type)) in self.board.neutral_objects.iter().enumerate().take(101) {
             set_handle(slot + 201, 2, slot as u16);
             occupancy[x as usize * BOARD_DIM + y as usize] = slot as u16 + 201;
             units_raw[2 * PLAYER_UNITS_SIZE + 8 + slot * UNIT_SIZE] = char_type;

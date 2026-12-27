@@ -89,7 +89,8 @@ impl StrategicBoard {
                 match (owner, slot) {
                     (0, 0..100) => slot + 1,
                     (1, 0..100) => slot + 101,
-                    (2, 0..100) => {
+                    // HUGE02 has one more than a hundred.
+                    (2, 0..=100) => {
                         let uoff = p2_units_base + 8 + (slot as usize) * 43;
                         let ct = sav.units_raw.get(uoff).copied().unwrap_or(96);
                         let x = (idx / BOARD_DIM) as u16;
@@ -137,7 +138,14 @@ impl StrategicBoard {
             terrain: map.terrain.clone(),
             traps: vec![0u8; BOARD_CELLS],
             players: [p0, p1],
-            neutral_objects: Vec::new(),
+            // The trees and rocks: an object of kind `t` is the thing numbered `t + 89`, nobody's
+            // (`map_read_0` `0x436F4`, which takes a `0` for a `1`).
+            neutral_objects: map
+                .objects
+                .iter()
+                .filter(|o| (0..map.width as i32).contains(&o.x.into()) && (0..map.height as i32).contains(&o.y.into()))
+                .map(|o| (o.x as u16, o.y as u16, (o.obj_type.max(1) + 89) as u8))
+                .collect(),
             orb_alive: [0, 0],
             active_player: 0,
             time_of_day: 0,
