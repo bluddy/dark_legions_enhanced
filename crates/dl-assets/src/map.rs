@@ -63,6 +63,24 @@ impl StrategicMap {
             objects,
         })
     }
+
+    /// The map as a `.MAP` file has it. Objects past the thousand it has room for are left out.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(MAP_FILE_SIZE);
+        bytes.extend(self.width.to_le_bytes());
+        bytes.extend(self.height.to_le_bytes());
+        bytes.extend(&self.terrain);
+        bytes.resize(8 + TERRAIN_GRID_BYTES, 0);
+        let objects = &self.objects[..self.objects.len().min(MAX_MAP_OBJECTS)];
+        bytes.extend((objects.len() as i32).to_le_bytes());
+        for object in objects {
+            bytes.extend(object.obj_type.to_le_bytes());
+            bytes.extend(object.x.to_le_bytes());
+            bytes.extend(object.y.to_le_bytes());
+        }
+        bytes.resize(MAP_FILE_SIZE, 0);
+        bytes
+    }
 }
 
 #[cfg(test)]
@@ -82,6 +100,7 @@ mod tests {
             if path.extension().and_then(|e| e.to_str()) == Some("MAP") {
                 let bytes = std::fs::read(&path).unwrap();
                 let map = StrategicMap::parse(&bytes).unwrap();
+                assert_eq!(StrategicMap::parse(&map.to_bytes()).unwrap(), map, "{path:?}");
                 assert!(map.width <= MAX_MAP_DIM && map.height <= MAX_MAP_DIM);
                 assert_eq!(map.terrain.len(), TERRAIN_GRID_BYTES);
                 count += 1;

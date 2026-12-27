@@ -17,6 +17,7 @@ sold on [GOG](https://www.gog.com/en/game/dark_legions) and
   never been seen in the game before.
 - **A piece of music restored.** The longest track in the game, over seven minutes, was never
   played. It now takes its turn with the others on the board.
+- **A map editor:** paint your own maps, or change copies of the original ones, and play them.
 - **Gamepads** for the battles, one for each player.
 - **The original's bugs fixed**, from walking into walls for good to computer players that
   got stuck: [the full list](docs/BUGFIXES.md).

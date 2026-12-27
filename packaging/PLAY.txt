@@ -23,6 +23,11 @@ Linux: needs ALSA for sound, and an X11 or Wayland desktop.
 Gamepads work in battles: d-pad or left stick to move, A and B attack, X both at once,
 Y and the right bumper the added attacks, Start pauses. The menus and board use the mouse.
 
+MAP EDITOR in the launcher paints your own maps. The left button paints, the right one
+clears, the wheel zooms, the pointer at an edge scrolls, and Z takes back a stroke. They
+are saved in the game's MAPS folder as CUSTOM01.MAP and so on. In a network game both
+computers need the map.
+
 Ctrl+S saves a screenshot into the screenshots folder.
 
 Settings are kept in dl_launcher.cfg in this folder.

@@ -16,6 +16,7 @@ pub enum LauncherAction {
     ToggleNewBalance,
     ToggleShotBlood,
     ToggleShadows,
+    MapEditor,
     ToggleSharpFarView,
     ToggleWideBoard,
     ToggleStaminaColours,
@@ -51,6 +52,7 @@ pub fn launcher_buttons(options: bool, debug: bool) -> Vec<ButtonRect> {
         let mut out = vec![
             button(80, 160, 340, 56, LaunchGame),
             button(80, 232, 340, 40, OpenOptions),
+            button(80, 284, 340, 40, MapEditor),
             button(80, 376, 200, 40, ToggleNoMusic),
             button(300, 376, 300, 40, ToggleMusicMode),
             button(620, 376, 260, 40, KeyBindings),
@@ -216,6 +218,7 @@ pub fn render_launcher(fb: &mut Framebuffer, cfg: &LauncherConfig, status_msg: &
             LauncherAction::NextBoardSpeed => (0x00242C3D, 0x004B6690, speed_label.as_str(), ""),
             LauncherAction::DebugFight => (0x00242C3D, 0x004B6690, "DEBUG FIGHT", ""),
             LauncherAction::KeyBindings => (0x00242C3D, 0x004B6690, "KEY BINDINGS", ""),
+            LauncherAction::MapEditor => (0x00242C3D, 0x004B6690, "MAP EDITOR", ""),
             LauncherAction::Jukebox => (0x00242C3D, 0x004B6690, "JUKEBOX", ""),
         };
         fb.fill_rect(btn.x, btn.y, btn.w, btn.h, bg);

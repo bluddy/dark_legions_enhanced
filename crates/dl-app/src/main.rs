@@ -11,6 +11,7 @@ mod board_geometry;
 mod credits;
 mod debug_fight;
 mod debug_link;
+mod editor;
 pub mod fm;
 mod font;
 pub mod jukebox;
@@ -1823,6 +1824,18 @@ fn open_game(cfg: &LauncherConfig, audio: &mut Option<AudioEngine>) -> Result<Ap
     })
 }
 
+/// Goes from the editor to the setting up of a game on a map.
+fn play_map(cfg: &LauncherConfig, map: &str) -> AppState {
+    if !cfg.game_dir.join("SETUP.GIF").exists() {
+        return menu_saying(cfg, "NO GAME FILES THERE. CHOOSE THEM WITH GAME DATA DIR.".to_string());
+    }
+    let mut setup = SetupState::load(&cfg.game_dir);
+    if let Some(index) = setup.maps.iter().position(|m| m.eq_ignore_ascii_case(map)) {
+        setup.map_idx = index;
+    }
+    AppState::Setup(Box::new(setup))
+}
+
 /// Leaves the link screen to host a game, or to call one, remembering what was typed.
 fn link_up(
     host: bool,
@@ -2093,6 +2106,7 @@ enum AppState {
     DebugFight { setup: DebugFight, status_msg: String },
     KeyBindings(KeyEditor),
     Jukebox(Box<Jukebox>),
+    Editor(Box<editor::Editor>),
     /// The last thing before the game ends.
     Credits(Credits),
     Playing(Box<PlayingState>),
@@ -2107,6 +2121,7 @@ fn uses_system_cursor(state: &AppState) -> bool {
             | AppState::DebugFight { .. }
             | AppState::KeyBindings(_)
             | AppState::Jukebox(_)
+            | AppState::Editor(_)
     )
 }
 
@@ -2236,6 +2251,7 @@ fn main() {
                     let down = notches < 0;
                     match &mut app_state {
                         AppState::DebugFight { setup, .. } => setup.wheel(down),
+                        AppState::Editor(editor) => editor.wheel(down),
                         AppState::Setup(s) => s.wheel(down),
                         AppState::Purchase(p) => p.wheel(down),
                         AppState::Placement(pl) => {
@@ -2262,6 +2278,11 @@ fn main() {
             WindowEvent::CursorMoved { position, .. } => {
                 let prev = cursor_pos;
                 cursor_pos = (position.x, position.y);
+                if let AppState::Editor(editor) = &mut app_state {
+                    let size = window.inner_size();
+                    editor.moved(window_to_og_coords(position.x, position.y, size.width, size.height));
+                    window.request_redraw();
+                }
                 if let AppState::Playing(p) = &mut app_state {
                     if p.dragged_slider.is_some() {
                         let size = window.inner_size();
@@ -2548,6 +2569,16 @@ fn main() {
                     }
                     window.request_redraw();
                 }
+                AppState::Editor(editor) => {
+                    let size = window.inner_size();
+                    let at = window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
+                    match editor.press(at, false) {
+                        editor::Out::Stay => {}
+                        editor::Out::Leave => app_state = AppState::Launcher { status_msg: String::new() },
+                        editor::Out::Play(map) => app_state = play_map(&cfg, &map),
+                    }
+                    window.request_redraw();
+                }
                 AppState::Launcher { status_msg } => {
                     let (px, py) = (cursor_pos.0 as i32, cursor_pos.1 as i32);
                     if let Some(action) = hit_test_launcher(px, py, options_open, debug_menu) {
@@ -2607,6 +2638,10 @@ fn main() {
                             LauncherAction::KeyBindings => {
                                 app_state = AppState::KeyBindings(KeyEditor::default());
                             }
+                            LauncherAction::MapEditor => match editor::Editor::open(&cfg.game_dir) {
+                                Ok(editor) => app_state = AppState::Editor(Box::new(editor)),
+                                Err(why) => *status_msg = why,
+                            },
                             LauncherAction::Jukebox => {
                                 // Anew, since another soundfont may have been picked.
                                 global_audio = AudioEngine::try_new(
@@ -3236,7 +3271,15 @@ fn main() {
                 }
                 _ => {}
             },
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
+                if let AppState::Editor(editor) = &mut app_state {
+                    editor.release();
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                if let AppState::Editor(editor) = &mut app_state {
+                    editor.release();
+                }
                 if let AppState::Playing(p) = &mut app_state {
                     if p.roster.as_mut().is_some_and(roster::Roster::release) {
                         window.request_redraw();
@@ -3288,6 +3331,12 @@ fn main() {
                     if let Some(a) = &p.audio {
                         a.play("BUTTON.RAW");
                     }
+                    window.request_redraw();
+                }
+                AppState::Editor(editor) => {
+                    let size = window.inner_size();
+                    let at = window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
+                    editor.press(at, true);
                     window.request_redraw();
                 }
                 AppState::Placement(pl) => {
@@ -3484,6 +3533,13 @@ fn main() {
                                 }
                                 window.request_redraw();
                             }
+                        }
+                        AppState::Editor(editor) => {
+                            match editor.key(code) {
+                                editor::Out::Stay => {}
+                                _ => app_state = AppState::Launcher { status_msg: String::new() },
+                            }
+                            window.request_redraw();
                         }
                         AppState::Jukebox(jukebox) => {
                             let action = cfg.keys.find(&[Group::Menu], code);
@@ -3997,6 +4053,7 @@ fn main() {
                         // Each part fitted to the window by itself.
                         pl.render_window(size.width as usize, size.height as usize)
                     }
+                    AppState::Editor(editor) => editor.render_window(size.width as usize, size.height as usize),
                     AppState::Launcher { status_msg } => {
                         let mut f = Framebuffer::new(ViewMode::Strategic {
                             width: size.width as usize,
@@ -4573,6 +4630,19 @@ fn main() {
                         }
                         None => ControlFlow::Wait,
                     });
+                }
+                AppState::Editor(editor) => {
+                    let now = std::time::Instant::now();
+                    if now.duration_since(last_edge_scroll) >= EDGE_SCROLL {
+                        let size = window.inner_size();
+                        let (ox, oy) = window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
+                        let step = |at: i32, first: i32, last: i32| i32::from(at > last) - i32::from(at < first);
+                        if editor.scroll(step(ox, 1, 318), step(oy, 1, 198)) {
+                            last_edge_scroll = now;
+                            window.request_redraw();
+                        }
+                    }
+                    elwt.set_control_flow(ControlFlow::WaitUntil(now + EDGE_SCROLL));
                 }
                 AppState::Placement(pl) => {
                     let now = std::time::Instant::now();
