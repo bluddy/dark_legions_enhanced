@@ -17,6 +17,7 @@ pub mod jukebox;
 mod key_editor;
 mod keys;
 mod options;
+mod pad;
 mod launcher;
 mod lobby;
 pub mod menu;
@@ -1480,6 +1481,11 @@ impl PlayingState {
         [watched(0) && unseen(c0, c1), watched(1) && unseen(c1, c0)]
     }
 
+    /// Whether both players sit here, each with their own keys or pad.
+    fn two_at_this_machine(&self) -> bool {
+        self.rollback.is_none() && self.player_human == [true, true]
+    }
+
     /// What a Seer's spell does to this screen: it goes dark for a person blinded at it.
     fn blindness(&self) -> Option<renderer::Blindness> {
         let own = self.rollback.as_ref().map(Rollback::local_side);
@@ -1967,6 +1973,20 @@ fn carry_on(
     (plays, None)
 }
 
+/// Pause, pressed in a fight. In a debug fight it ends the fight instead: returns the screen
+/// to go to.
+fn pause_battle(p: &mut PlayingState, link: &mut DebugLink, global_audio: &mut Option<AudioEngine>) -> Option<AppState> {
+    if p.debug.is_some() {
+        if let Some(t) = p.net_tx.as_mut() {
+            let _ = t.send(&NetMessage::DebugEnd { fight: p.battle_seq });
+        }
+        return Some(leave_debug(p, link, global_audio));
+    }
+    // Pausing one side of a network fight would only stall the other.
+    p.battle_paused = !p.battle_paused && p.rollback.is_none();
+    None
+}
+
 /// Goes back to the debug screen, taking the connection along.
 fn leave_debug(p: &mut PlayingState, link: &mut DebugLink, global_audio: &mut Option<AudioEngine>) -> AppState {
     let mut setup = p.debug.clone().unwrap_or_default();
@@ -2173,6 +2193,10 @@ fn main() {
         (DEFAULT_STRATEGIC_HEIGHT as f64) * 0.5,
     );
     let mut held_keys: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
+    let mut pads = pad::Pads::new();
+    let mut focused = true;
+    // The fight the pads were last read in, so that nothing pressed before one counts in it.
+    let mut pad_fight = 0;
     let mut cursor_visible: Option<bool> = None;
     // A network game whose armies are being bought.
     let mut building: Option<Building> = None;
@@ -2537,6 +2561,7 @@ fn main() {
                                     .pick_folder()
                                 {
                                     cfg.game_dir = dir;
+                                    font::init_og_font(&cfg.game_dir);
                                     let _ = cfg.save_to_file(&launcher_cfg());
                                     status_msg.clear();
                                 }
@@ -3287,8 +3312,12 @@ fn main() {
                 }
                 _ => {}
             },
-            WindowEvent::Focused(false) => {
-                held_keys.clear();
+            WindowEvent::Focused(now_focused) => {
+                focused = now_focused;
+                if !focused {
+                    held_keys.clear();
+                    pads.release();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -3523,14 +3552,8 @@ fn main() {
                                     // Presses take effect on the next battle tick.
                                     p.battle_presses[player][attack] = true;
                                 } else if action == Some(Action::Pause) {
-                                    if p.debug.is_some() {
-                                        if let Some(t) = p.net_tx.as_mut() {
-                                            let _ = t.send(&NetMessage::DebugEnd { fight: p.battle_seq });
-                                        }
-                                        app_state = leave_debug(p, &mut debug_link, &mut global_audio);
-                                    } else {
-                                        // Pausing one side of a network fight would only stall the other.
-                                        p.battle_paused = !p.battle_paused && p.rollback.is_none();
+                                    if let Some(next) = pause_battle(p, &mut debug_link, &mut global_audio) {
+                                        app_state = next;
                                     }
                                 }
                                 window.request_redraw();
@@ -4378,6 +4401,44 @@ fn main() {
                 scene_dirty = true;
                 window.request_redraw();
             }
+            // Pads are only for the fights so far. Read them even so, so nothing piles up.
+            let presses = pads.poll();
+            let mut leave_to = None;
+            if let AppState::Playing(p) = &mut app_state {
+                let same_fight = std::mem::replace(&mut pad_fight, p.battle_seq) == p.battle_seq;
+                if focused && same_fight && p.unsettled() {
+                    if presses.iter().any(|&(_, what)| what == pad::Press::Attack(0)) {
+                        p.show.iter_mut().for_each(Show::skip);
+                        window.request_redraw();
+                    }
+                } else if focused && same_fight && p.in_battle {
+                    for (player, what) in presses {
+                        match what {
+                            pad::Press::Attack(attack) => {
+                                // With one person here, either pad is theirs.
+                                let player = if p.two_at_this_machine() { player } else { 0 };
+                                // Only player 1 has the fifth attack.
+                                if player == 0 || attack < 4 {
+                                    p.battle_presses[player][attack] = true;
+                                }
+                            }
+                            pad::Press::Pause => {
+                                if let Some(next) = pause_battle(p, &mut debug_link, &mut global_audio) {
+                                    leave_to = Some(next);
+                                    break;
+                                }
+                                window.request_redraw();
+                                scene_dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(next) = leave_to {
+                app_state = next;
+                scene_dirty = true;
+                window.request_redraw();
+            }
             match &mut app_state {
                 AppState::DebugFight { setup, status_msg } => {
                     let (fight, changed) = debug_link.poll(setup, &cfg);
@@ -4695,8 +4756,17 @@ fn main() {
 
                             // Continuous 8-way key-state polling (`kbd_read_direction` `0x3EDD8`).
                             // Player 1's keys, and player 2's when both sit at this machine.
+                            let two_here = p.two_at_this_machine();
                             let input = [0, 1].map(|player| {
-                                let (ix, iy) = cfg.keys.direction(player, &held_keys);
+                                // Keys come before the pad; with one person here, either pad will do.
+                                let mut ways = vec![cfg.keys.direction(player, &held_keys)];
+                                if focused {
+                                    ways.push(pads.direction(player));
+                                    if player == 0 && !two_here {
+                                        ways.push(pads.direction(1));
+                                    }
+                                }
+                                let (ix, iy) = ways.into_iter().find(|&way| way != (0, 0)).unwrap_or((0, 0));
                                 let [first, second, third, fourth] = keys::buttons(p.battle_presses[player]);
                                 battle_input(ix, iy, first, second, third, fourth)
                             });
@@ -4736,6 +4806,11 @@ fn main() {
                             _ => now,
                         };
                         elwt.set_control_flow(ControlFlow::WaitUntil(next_frame));
+                    } else if p.in_battle && p.battle_paused {
+                        // Nothing else wakes a paused fight to read the pads.
+                        elwt.set_control_flow(ControlFlow::WaitUntil(
+                            std::time::Instant::now() + std::time::Duration::from_millis(30),
+                        ));
                     } else if let Some(t) = p.net_tx.as_mut().filter(|_| !p.peer_gone) {
                         let heard = t.try_recv();
                         if heard.is_err() {

@@ -107,6 +107,15 @@ pub fn find_soundfont(game_dir: &Path) -> Option<PathBuf> {
     places.iter().flatten().find_map(|dir| first_soundfont(dir))
 }
 
+/// A soundfont's path as the launcher shows it: short for the one that comes with the game.
+pub fn shown_soundfont(path: &Path) -> String {
+    let ours = crate::config::packaged_dir().map(|dir| dir.join("soundfont"));
+    match path.file_name() {
+        Some(name) if path.parent() == ours.as_deref() => format!("./soundfont/{}", name.to_string_lossy()),
+        _ => path.display().to_string(),
+    }
+}
+
 fn first_soundfont(dir: &Path) -> Option<PathBuf> {
     let files = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
     files

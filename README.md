@@ -44,6 +44,11 @@ Attack 3 is what the original did with both buttons at once. Attacks 4 and 5 are
 original had but never offered: two more Conjurer attacks, and a parry for the Orc and the
 Berserker.
 
+**With gamepads** (in battle only, so far): the first pad is player 1's and the second player
+2's; playing alone, either will do. The d-pad or left stick moves, `A` and `B` are the two
+attacks, `X` is both at once, `Y` and the right bumper are the added attacks, and `Start`
+pauses. (Button names as on an Xbox pad.)
+
 **On the board:** arrows or `W` `A` `S` `D` look around, `Tab` next unit, `Space` end turn,
 `C` special power, `T` disarm a trap, `G` `H` `J` `M` `X` standing orders, `F1` overhead
 view, `F2` original view, `F5` save, `Esc` game menu. The right button shows a character.
@@ -54,7 +59,8 @@ to take it off. Right-click elsewhere for the looking glass. `R` starts again.
 
 ## Building
 
-Needs [Rust](https://rustup.rs). On Linux also `libasound2-dev` and `pkg-config`.
+Needs [Rust](https://rustup.rs). On Linux also `libasound2-dev`, `libudev-dev` and
+`pkg-config`.
 
 ```sh
 cargo run --release

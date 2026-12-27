@@ -382,11 +382,12 @@ impl LauncherConfig {
         self.board_speed = BOARD_SPEEDS[at.map_or(0, |at| (at + 1) % BOARD_SPEEDS.len())];
     }
 
+    /// Empty if a packaged game has no game folder beside it: the player is to choose one.
     pub fn default_game_dir() -> PathBuf {
         let local = PathBuf::from("game");
         // A packaged game looks beside itself, and knows nothing of the machine it was built on.
         if let Some(beside) = packaged_dir().map(|dir| dir.join("game")) {
-            return if !beside.exists() && local.exists() { local } else { beside };
+            return [beside, local].into_iter().find(|dir| dir.exists()).unwrap_or_default();
         }
         if local.exists() {
             return local;
@@ -401,7 +402,8 @@ impl LauncherConfig {
             return None;
         }
         if !usual.is_dir() {
-            return Some("GAME DATA DIR NOT FOUND. CLICK IT TO CHOOSE ONE.".to_string());
+            let what = if self.game_dir.as_os_str().is_empty() { "CHOOSE YOUR" } else { "NOT FOUND:" };
+            return Some(format!("{what} GAME DATA DIR WITH THE BUTTON ABOVE."));
         }
         let missing = std::mem::replace(&mut self.game_dir, usual);
         println!("No game data in {}; using {}", missing.display(), self.game_dir.display());

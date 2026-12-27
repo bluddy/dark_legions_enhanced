@@ -57,5 +57,6 @@ These are not switches.
   wearing a ring white (DD-11).
 - **Network play** over TCP instead of modem or serial cable, with rollback in battles
   (DD-2, DD-4).
+- **Gamepads** in battles, one for each player.
 - **Launcher** with key bindings, a choice of soundfont or FM music, and, with `--debug`,
   a debug fight between any two characters and a jukebox.

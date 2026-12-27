@@ -7,20 +7,22 @@ use dl_assets::gif::GifImage;
 
 use crate::viewport::Framebuffer;
 
-static OG_SUP1_FONT: OnceLock<Option<GifImage>> = OnceLock::new();
+static OG_SUP1_FONT: OnceLock<GifImage> = OnceLock::new();
 
 /// Loads `SUP1.GIF` once so `draw_og_text` can render the original Dark Legions fonts (`0`, `1`, `2`).
+/// A folder without it leaves the way open for another, chosen later.
 pub fn init_og_font(game_dir: &Path) {
-    let _ = OG_SUP1_FONT.get_or_init(|| {
-        std::fs::read(game_dir.join("SUP1.GIF"))
-            .ok()
-            .and_then(|b| GifImage::parse(&b).ok())
-    });
+    if OG_SUP1_FONT.get().is_some() {
+        return;
+    }
+    if let Some(gif) = std::fs::read(game_dir.join("SUP1.GIF")).ok().and_then(|b| GifImage::parse(&b).ok()) {
+        let _ = OG_SUP1_FONT.set(gif);
+    }
 }
 
 /// Copies a part (left, top, width, height) of `SUP1.GIF`, where buttons and boxes are too.
 pub fn blit_sup1(fb: &mut Framebuffer, from: [i32; 4], to: (i32, i32), solid: bool) {
-    let Some(Some(gif)) = OG_SUP1_FONT.get() else { return };
+    let Some(gif) = OG_SUP1_FONT.get() else { return };
     let [left, top, width, height] = from;
     for y in 0..height {
         for x in 0..width {
@@ -89,7 +91,7 @@ const OG_CURSOR_HOTSPOTS: [(i32, i32); 8] = [
 /// (`blit_rect(17*idx + 151, 63, 0, 0, 3)` -> inclusive `(17*idx + 136..=151, 48..=63)`,
 /// skipping the 1px `pal[103]` red border at `x = 17*idx + 135, y = 47`).
 pub fn draw_og_cursor(fb: &mut Framebuffer, cursor_idx: usize, ox: i32, oy: i32) {
-    let Some(Some(gif)) = OG_SUP1_FONT.get() else {
+    let Some(gif) = OG_SUP1_FONT.get() else {
         return;
     };
     let idx = cursor_idx.min(7);
@@ -138,7 +140,7 @@ pub fn draw_og_text_in(fb: &mut Framebuffer, x: i32, y: i32, font_id: usize, tex
 const BRIGHTEST: u32 = 200;
 
 fn write(fb: &mut Framebuffer, x: i32, y: i32, font_id: usize, text: &str, colour: Option<u32>) {
-    let Some(Some(gif)) = OG_SUP1_FONT.get() else {
+    let Some(gif) = OG_SUP1_FONT.get() else {
         let (scale, color) = match font_id {
             2 => (1, 0x00FFD700),
             1 => (1, 0x00FFFFFF),

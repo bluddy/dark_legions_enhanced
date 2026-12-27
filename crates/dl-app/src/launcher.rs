@@ -107,7 +107,7 @@ pub fn render_launcher(fb: &mut Framebuffer, cfg: &LauncherConfig, status_msg: &
         .clone()
         .filter(|p| p.exists())
         .or_else(|| crate::audio::find_soundfont(&cfg.game_dir))
-        .map(|p| p.display().to_string())
+        .map(|p| crate::audio::shown_soundfont(&p))
         .unwrap_or_else(|| "(NONE - SET .SF2 FOR MIDI MUSIC)".to_string());
 
     let launch_label = format!("LAUNCH GAME ({})", cfg.keys.name(Action::Confirm));

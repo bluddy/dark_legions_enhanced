@@ -17,4 +17,7 @@ macOS (Apple Silicon only): the program is not signed. In Terminal, in this fold
 
 Linux: needs ALSA for sound, and an X11 or Wayland desktop.
 
+Gamepads work in battles: d-pad or left stick to move, A and B attack, X both at once,
+Y and the right bumper the added attacks, Start pauses. The menus and board use the mouse.
+
 Settings are kept in dl_launcher.cfg in this folder.
