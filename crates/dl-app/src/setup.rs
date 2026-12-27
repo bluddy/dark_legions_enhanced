@@ -417,6 +417,8 @@ pub struct ArmyPurchaseState {
     pub(crate) door: Vec<BdmFrame>,
     pub(crate) shop: Shop,
     pub map_name: String,
+    /// In a network game, the map the host sent; otherwise the named one is read.
+    map: Option<StrategicMap>,
     pub player_human: [bool; 2],
     pub computer_level: u8,
     pub moves_limit: i32,
@@ -500,6 +502,7 @@ impl ArmyPurchaseState {
             door: load_bdm_frames(game_dir, "SELDR"),
             shop: Shop::default(),
             map_name: setup.selected_map().to_string(),
+            map: None,
             player_human: setup.player_human,
             computer_level: setup.computer_level,
             moves_limit,
@@ -513,17 +516,22 @@ impl ArmyPurchaseState {
     }
 
     /// The buying of `player`'s army in a network game, on the terms the host set.
-    pub fn for_network(game_dir: &Path, map_name: &str, credits: i32, moves_limit: i32, player: usize) -> Result<Self, String> {
+    pub fn for_network(game_dir: &Path, map_name: &str, map: &[u8], credits: i32, moves_limit: i32, player: usize) -> Result<Self, String> {
+        let map = StrategicMap::parse(map).map_err(|e| format!("MAP ERROR: {e}"))?;
         let mut setup = SetupState::load(game_dir);
-        setup.map_idx = setup
-            .maps
-            .iter()
-            .position(|m| m.eq_ignore_ascii_case(map_name))
-            .ok_or_else(|| format!("NO MAP {map_name}"))?;
         (setup.player_human, setup.credits) = ([true, true], credits);
         let mut state = Self::from_setup(game_dir, &setup);
+        (state.map_name, state.map) = (map_name.to_string(), Some(map));
         (state.moves_limit, state.active_buyer, state.solo) = (moves_limit, player, true);
         Ok(state)
+    }
+
+    /// The bare board the armies will be put on.
+    pub fn board(&self, game_dir: &Path) -> Result<StrategicBoard, String> {
+        match &self.map {
+            Some(map) => StrategicBoard::from_map(map).map_err(|e| format!("BOARD ERROR: {e}")),
+            None => load_board(game_dir, &self.map_name),
+        }
     }
 
     /// The player is done buying, for which there has to be someone in the army (`0x41ABB`).
@@ -703,5 +711,17 @@ mod tests {
                 assert!(again.to_saved_game(0, human) == saved, "{name} {p}");
             }
         }
+    }
+
+    #[test]
+    fn a_network_game_is_bought_and_placed_on_the_map_the_host_sent() {
+        let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        let mut map = StrategicMap::parse(&std::fs::read(game_dir.join("MAPS/SMALL01.MAP")).unwrap()).unwrap();
+        map.terrain[10 * 100 + 12] = 68; // water, so that it is told apart
+        // Under a name there is no file of here.
+        let purchase = ArmyPurchaseState::for_network(&game_dir, "NOSUCH.MAP", &map.to_bytes(), 900, 5, 1).unwrap();
+        assert_eq!(purchase.map_name, "NOSUCH.MAP");
+        assert_eq!(purchase.board(&game_dir).unwrap().terrain, map.terrain);
+        assert!(ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", &[0; 40], 900, 5, 1).is_err());
     }
 }

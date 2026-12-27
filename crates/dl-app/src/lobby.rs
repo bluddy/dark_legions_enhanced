@@ -20,7 +20,7 @@ use crate::shop::{answer, draw_notice};
 use crate::viewport::Framebuffer;
 
 /// What two builds must share to play together.
-const VERSION: u16 = 14;
+const VERSION: u16 = 15;
 /// Marks, in the greeting, a side that is on the debug fight screen.
 const DEBUG: u8 = 0x80;
 
@@ -38,6 +38,8 @@ pub struct Peer {
 #[derive(Debug, Clone)]
 pub struct Terms {
     pub map_name: String,
+    /// The host's map file, which goes to the other side.
+    pub map: Vec<u8>,
     pub credits: i32,
     pub moves_limit: i32,
     /// Armies are bought on the board.
@@ -230,8 +232,8 @@ impl Lobby {
                     }
                     return Ok(match offer.take() {
                         Some(Offer::New(terms)) => {
-                            let Terms { map_name, credits, moves_limit, fast_buy } = terms.clone();
-                            send(&mut peer.net, &NetMessage::SetupInfo { map_name, credits, moves_limit, fast_buy })?;
+                            let Terms { map_name, map, credits, moves_limit, fast_buy } = terms.clone();
+                            send(&mut peer.net, &NetMessage::SetupInfo { map_name, map, credits, moves_limit, fast_buy })?;
                             Some(Arrived::Build(peer, terms))
                         }
                         Some(Offer::Saved(session, player_human)) => {
@@ -244,8 +246,8 @@ impl Lobby {
                 None => self.stage = Stage::Greeting(peer, offer),
             },
             Stage::AwaitingTerms(mut peer) => match receive(&mut peer.net)? {
-                Some(NetMessage::SetupInfo { map_name, credits, moves_limit, fast_buy }) => {
-                    return Ok(Some(Arrived::Build(peer, Terms { map_name, credits, moves_limit, fast_buy })));
+                Some(NetMessage::SetupInfo { map_name, map, credits, moves_limit, fast_buy }) => {
+                    return Ok(Some(Arrived::Build(peer, Terms { map_name, map, credits, moves_limit, fast_buy })));
                 }
                 // The host carries on with a saved game.
                 Some(NetMessage::StateSnapshot(bytes)) => return joined(peer, &bytes).map(Some),
@@ -331,13 +333,14 @@ mod tests {
         let mut hosting = config(NetMode::Host(format!("127.0.0.1:{port}")));
         hosting.new_balance = true;
         let joining = config(NetMode::Join(format!("127.0.0.1:{port}")));
-        let terms = Terms { map_name: "SMALL01.MAP".to_string(), credits: 700, moves_limit: 5, fast_buy: true };
+        let terms = Terms { map_name: "SMALL01.MAP".to_string(), map: vec![7; 16012], credits: 700, moves_limit: 5, fast_buy: true };
         let mut host = Lobby::host(&hosting, Offer::New(terms)).unwrap();
         let mut join = Lobby::join(&joining).unwrap();
         let other = std::thread::spawn(move || until(&mut join, &joining));
         let Some(Arrived::Build(hosts_peer, _)) = until(&mut host, &hosting) else { panic!("no joiner") };
         let Some(Arrived::Build(peer, terms)) = other.join().unwrap() else { panic!("no terms") };
         assert_eq!((terms.map_name.as_str(), terms.credits, terms.moves_limit), ("SMALL01.MAP", 700, 5));
+        assert_eq!(terms.map, vec![7; 16012]);
         assert_eq!((hosts_peer.player, peer.player, peer.new_balance), (0, 1, true));
 
         // A lost peer is noticed.

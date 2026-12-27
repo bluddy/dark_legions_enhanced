@@ -1884,8 +1884,13 @@ fn after_setup(cfg: &LauncherConfig, setup: &SetupState) -> AppState {
     if !matches!(cfg.net_mode, NetMode::Host(_)) {
         return buying(cfg, ArmyPurchaseState::from_setup(&cfg.game_dir, setup), setup.fast_buy);
     }
+    let map = match std::fs::read(cfg.game_dir.join("MAPS").join(setup.selected_map())) {
+        Ok(map) => map,
+        Err(e) => return menu_saying(cfg, format!("READ {}: {e}", setup.selected_map())),
+    };
     let terms = Terms {
         map_name: setup.selected_map().to_string(),
+        map,
         credits: setup.credits,
         moves_limit: setup.moves_limit(),
         fast_buy: setup.fast_buy,
@@ -1912,8 +1917,8 @@ fn after_waiting(
 ) -> AppState {
     let next = match arrived {
         Arrived::Build(peer, terms) => {
-            let Terms { map_name, credits, moves_limit, fast_buy } = terms;
-            ArmyPurchaseState::for_network(&cfg.game_dir, &map_name, credits, moves_limit, peer.player).map(|shop| {
+            let Terms { map_name, map, credits, moves_limit, fast_buy } = terms;
+            ArmyPurchaseState::for_network(&cfg.game_dir, &map_name, &map, credits, moves_limit, peer.player).map(|shop| {
                 *building = Some(Building { peer, theirs: None });
                 buying(cfg, shop, fast_buy)
             })

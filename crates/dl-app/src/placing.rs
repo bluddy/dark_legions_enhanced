@@ -16,7 +16,7 @@ use crate::font::{blit_sup1, draw_og_text, draw_og_text_in};
 use crate::keys::Action;
 use crate::picker::{self, PickerButton};
 use crate::renderer::{og_3d_tile_at_with_mask, render_unit_stats_card, render_strategic_og_7x7, STRAT_PAL_TICK};
-use crate::setup::{chance, load_board, ArmyPurchaseState, Placed, PurchaseKind, CATALOG, CATALOG_LEN};
+use crate::setup::{chance, ArmyPurchaseState, Placed, PurchaseKind, CATALOG, CATALOG_LEN};
 use crate::shop::{answer, army_list_click, copy, draw_army_list, draw_notice, write_card, Next};
 use crate::sprites::SpriteAtlas;
 use crate::viewport::{Framebuffer, ViewMode};
@@ -213,7 +213,7 @@ fn return_rings(counts: &mut [u8; CATALOG_LEN], rings: [u16; 6]) {
 
 impl PlacementState {
     pub fn from_purchase(game_dir: &Path, purchase: &ArmyPurchaseState) -> Result<Self, String> {
-        let mut board = load_board(game_dir, &purchase.map_name)?;
+        let mut board = purchase.board(game_dir)?;
         board.computer_level = purchase.computer_level;
         let mut counts = purchase.counts;
         let mut computers: [Computer; 2] = Default::default();
@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn a_right_click_takes_one_ring_off_the_selected_character() {
         let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
-        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", 500, 3, 0).unwrap();
+        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", &std::fs::read(game_dir.join("MAPS/SMALL01.MAP")).unwrap(), 500, 3, 0).unwrap();
         let mut state = PlacementState::from_purchase(&game_dir, &shop).unwrap();
         state.shop_here(&game_dir, &shop);
         let gold = |state: &PlacementState| state.purse.as_ref().unwrap().credits[0];
@@ -1299,7 +1299,7 @@ mod tests {
     #[test]
     fn a_trap_is_seen_before_anyone_stands_near_it() {
         let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
-        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", 500, 3, 0).unwrap();
+        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", &std::fs::read(game_dir.join("MAPS/SMALL01.MAP")).unwrap(), 500, 3, 0).unwrap();
         let mut state = PlacementState::from_purchase(&game_dir, &shop).unwrap();
         state.shop_here(&game_dir, &shop);
         let picture = |state: &PlacementState| {
@@ -1327,7 +1327,7 @@ mod tests {
         let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
         let armies: Vec<_> = (0..2)
             .map(|player| {
-                let mut shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", 500, 3, player).unwrap();
+                let mut shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", &std::fs::read(game_dir.join("MAPS/SMALL01.MAP")).unwrap(), 500, 3, player).unwrap();
                 assert!(shop.buy(3));
                 assert!(shop.buy(16));
                 assert_eq!(shop.done(), Placed::Start);
@@ -1374,7 +1374,7 @@ mod tests {
     #[test]
     fn what_is_put_down_is_paid_for_and_what_is_taken_up_paid_back() {
         let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
-        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", 100, 3, 0).unwrap();
+        let shop = ArmyPurchaseState::for_network(&game_dir, "SMALL01.MAP", &std::fs::read(game_dir.join("MAPS/SMALL01.MAP")).unwrap(), 100, 3, 0).unwrap();
         let mut state = PlacementState::from_purchase(&game_dir, &shop).unwrap();
         state.shop_here(&game_dir, &shop);
         let gold = |s: &PlacementState| s.purse.as_ref().unwrap().credits[0];

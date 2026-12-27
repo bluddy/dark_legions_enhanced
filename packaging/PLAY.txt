@@ -25,8 +25,8 @@ Y and the right bumper the added attacks, Start pauses. The menus and board use 
 
 MAP EDITOR in the launcher paints your own maps. The left button paints, the right one
 clears, the wheel zooms, the pointer at an edge scrolls, and Z takes back a stroke. They
-are saved in the game's MAPS folder as CUSTOM01.MAP and so on. In a network game both
-computers need the map.
+are saved in the game's MAPS folder as CUSTOM01.MAP and so on. In a network game the
+host's map is sent to the other player.
 
 Ctrl+S saves a screenshot into the screenshots folder.
 

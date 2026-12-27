@@ -194,7 +194,9 @@ pub enum NetMessage {
     Pong(u64),
     Chat(String),
     /// Full pre-game setup sync (`net_send_setup_info @ 0x4585C` / `net_recv_setup_info @ 0x45964`).
-    SetupInfo { map_name: String, credits: i32, moves_limit: i32, fast_buy: bool },
+    /// `map` is the host's `.MAP` file itself, which the other side need not have. The name is only
+    /// for show.
+    SetupInfo { map_name: String, map: Vec<u8>, credits: i32, moves_limit: i32, fast_buy: bool },
     /// Army roster sync (`net_send_army_info @ 0x45318` / `net_recv_army_info @ 0x455C4`).
     ArmyInfo {
         player: u8,
@@ -253,12 +255,15 @@ impl NetMessage {
                 out.push(0x08);
                 out.extend_from_slice(msg.as_bytes());
             }
-            Self::SetupInfo { ref map_name, credits, moves_limit, fast_buy } => {
+            Self::SetupInfo { ref map_name, ref map, credits, moves_limit, fast_buy } => {
                 out.push(0x09);
                 out.extend_from_slice(&credits.to_le_bytes());
                 out.extend_from_slice(&moves_limit.to_le_bytes());
                 out.push(u8::from(fast_buy));
-                out.extend_from_slice(map_name.as_bytes());
+                let name = &map_name.as_bytes()[..map_name.len().min(u8::MAX.into())];
+                out.push(name.len() as u8);
+                out.extend_from_slice(name);
+                out.extend_from_slice(map);
             }
             Self::ArmyInfo { player, ref units_bytes } => {
                 out.push(0x0A);
@@ -320,12 +325,16 @@ impl NetMessage {
                 Some(Self::Pong(u64::from_le_bytes(rest.try_into().ok()?)))
             }
             0x08 => Some(Self::Chat(String::from_utf8_lossy(rest).into_owned())),
-            0x09 if rest.len() >= 9 => Some(Self::SetupInfo {
-                credits: i32::from_le_bytes(rest[0..4].try_into().ok()?),
-                moves_limit: i32::from_le_bytes(rest[4..8].try_into().ok()?),
-                fast_buy: rest[8] != 0,
-                map_name: String::from_utf8_lossy(&rest[9..]).into_owned(),
-            }),
+            0x09 if rest.len() >= 10 => {
+                let (name, map) = rest[10..].split_at_checked(rest[9].into())?;
+                Some(Self::SetupInfo {
+                    credits: i32::from_le_bytes(rest[0..4].try_into().ok()?),
+                    moves_limit: i32::from_le_bytes(rest[4..8].try_into().ok()?),
+                    fast_buy: rest[8] != 0,
+                    map_name: String::from_utf8_lossy(name).into_owned(),
+                    map: map.to_vec(),
+                })
+            }
             0x0A if !rest.is_empty() => Some(Self::ArmyInfo {
                 player: rest[0],
                 units_bytes: rest[1..].to_vec(),
@@ -386,7 +395,7 @@ mod tests {
             NetMessage::CombatResult { outcome: 2, c0_hp: 15, c1_hp: 0 },
             NetMessage::Ping(123456),
             NetMessage::Pong(123456),
-            NetMessage::SetupInfo { map_name: "SMALL01.MAP".to_string(), credits: 1000, moves_limit: 5, fast_buy: true },
+            NetMessage::SetupInfo { map_name: "SMALL01.MAP".to_string(), map: vec![3; 16012], credits: 1000, moves_limit: 5, fast_buy: true },
             NetMessage::DebugFight { fight: 3, setup: vec![1, 2, 3] },
             NetMessage::DebugEnd { fight: 3 },
             NetMessage::ArmyInfo { player: 1, units_bytes: vec![4, 5, 6, 7] },
