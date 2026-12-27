@@ -20,8 +20,8 @@ sold on [GOG](https://www.gog.com/en/game/dark_legions) and
 - **Gamepads** for the battles, one for each player.
 - **The original's bugs fixed**, from walking into walls for good to computer players that
   got stuck: [the full list](docs/BUGFIXES.md).
-- **Optional enhancements:** a wide, sharp board, sharp battles, Fast Buy, network play over
-  TCP and [more](docs/ENHANCEMENTS.md).
+- **Optional enhancements:** a wide, sharp board, sharp battles, shadows on the board, Fast
+  Buy, network play over TCP and [more](docs/ENHANCEMENTS.md).
 
 ## Screenshots
 
