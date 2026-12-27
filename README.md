@@ -83,7 +83,7 @@ Comments in the code cite addresses in the original program, and notes named `DD
 
 ## Releasing
 
-Pushing a tag such as `v1.0.0` builds packages for Windows, Linux and macOS and attaches
+Pushing a tag such as `v1.0.0` builds packages for Windows, Linux and macOS (Apple Silicon) and attaches
 them to a release of that name.
 
 ## Licence

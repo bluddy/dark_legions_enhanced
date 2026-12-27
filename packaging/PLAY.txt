@@ -11,7 +11,7 @@ You need the files of the original Dark Legions (1994). They are not included.
 Windows: the program is not signed. If SmartScreen stops it, choose "More info",
 then "Run anyway".
 
-macOS: the program is not signed. In Terminal, in this folder:
+macOS (Apple Silicon only): the program is not signed. In Terminal, in this folder:
     xattr -dr com.apple.quarantine .
     ./dark-legions
 
