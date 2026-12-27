@@ -3,4 +3,5 @@ target/
 game/
 # Written where the game is run: settings, with paths on that computer, and debug tuning
 dl_launcher.cfg
+screenshots/
 balance_debug.txt*

@@ -49,6 +49,8 @@ Berserker.
 attacks, `X` is both at once, `Y` and the right bumper are the added attacks, and `Start`
 pauses. (Button names as on an Xbox pad.)
 
+`Ctrl+S` saves a screenshot on any screen, into a `screenshots` folder.
+
 **On the board:** arrows or `W` `A` `S` `D` look around, `Tab` next unit, `Space` end turn,
 `C` special power, `T` disarm a trap, `G` `H` `J` `M` `X` standing orders, `F1` overhead
 view, `F2` original view, `F5` save, `Esc` game menu. The right button shows a character.

@@ -28,6 +28,7 @@ mod picker;
 mod placing;
 mod renderer;
 mod roster;
+mod screenshot;
 pub mod session;
 pub mod setup;
 mod shop;
@@ -2212,6 +2213,9 @@ fn main() {
     // What the wheel has turned short of a notch.
     let mut wheel_rest = 0.0_f32;
     let mut last_pal_cycle = std::time::Instant::now();
+    let mut modifiers = winit::keyboard::ModifiersState::empty();
+    // Ctrl+S was pressed: the next picture drawn is also saved.
+    let mut shot_wanted = false;
     window.request_redraw();
 
     let _ = event_loop.run(move |event, elwt| match event {
@@ -3319,6 +3323,17 @@ fn main() {
                     pads.release();
                 }
             }
+            WindowEvent::ModifiersChanged(now) => modifiers = now.state(),
+            // Before every screen's own keys, so that the S does nothing else.
+            WindowEvent::KeyboardInput { ref event, .. }
+                if event.state == ElementState::Pressed
+                    && matches!(event.physical_key, PhysicalKey::Code(code) if screenshot::is_shortcut(code, modifiers)) =>
+            {
+                if !event.repeat {
+                    shot_wanted = true;
+                    window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     held_keys.remove(&code);
@@ -4371,6 +4386,16 @@ fn main() {
                 }
                 if let Ok(mut buffer) = surface.buffer_mut() {
                     fb.present_to(&mut buffer, size.width as usize, size.height as usize);
+                    if std::mem::take(&mut shot_wanted) {
+                        let dir = config::packaged_dir().unwrap_or_default().join("screenshots");
+                        let said = match screenshot::save(&dir, &buffer, size.width, size.height) {
+                            Ok(path) => format!("saved {}", path.display()),
+                            Err(e) => format!("screenshot failed: {e}"),
+                        };
+                        println!("{said}");
+                        // The only place to say so without drawing over the game.
+                        window.set_title(&format!("Dark Legions Remake - {said}"));
+                    }
                     let _ = buffer.present();
                 }
             }
