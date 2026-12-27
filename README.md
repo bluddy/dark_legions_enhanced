@@ -6,7 +6,9 @@ sounds and maps, and follows its rules, with its bugs fixed and a set of optiona
 improvements.
 
 This is an unofficial fan project, not connected with the game's authors or publisher.
-**You need your own copy of the original game.** None of its data files are included.
+**You need your own copy of the original game.** None of its data files are included. It is
+sold on [GOG](https://www.gog.com/en/game/dark_legions) and
+[Steam](https://store.steampowered.com/app/2414360).
 
 ## Highlights
 

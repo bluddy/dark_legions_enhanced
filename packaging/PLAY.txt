@@ -1,6 +1,9 @@
 DARK LEGIONS ENHANCED
 
 You need the files of the original Dark Legions (1994). They are not included.
+It is sold on GOG and Steam:
+    https://www.gog.com/en/game/dark_legions
+    https://store.steampowered.com/app/2414360
 
 1. Copy the original game's data folder (the one with DL.EXE and the .GIF files in it)
    next to this program and name it "game" -- or leave it where it is and choose it
