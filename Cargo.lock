@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "dl-ai"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "dl-assets",
  "dl-net",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "dl-ai",
  "dl-assets",
@@ -711,21 +711,21 @@ dependencies = [
 
 [[package]]
 name = "dl-assets"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "dl-net"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "dl-sim",
 ]
 
 [[package]]
 name = "dl-sim"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "dl-assets",
 ]
