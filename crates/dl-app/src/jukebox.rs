@@ -12,15 +12,15 @@ use crate::viewport::Framebuffer;
 use dl_assets::midi::HmpSong;
 use rustysynth::MidiFile;
 
-/// Every piece there is, and what the original does with it.
+/// Every piece there is, and where it is played. The original never plays EF (BF-36).
 pub const PIECES: [(&str, &str); 7] = [
     ("AB", "BOARD: FIRST"),
-    ("CD", "BOARD: SECOND AND THIRD"),
+    ("CD", "BOARD: SECOND"),
+    ("EF", "BOARD: THIRD"),
     ("G", "BOARD: FOURTH"),
     ("NO", "FIGHTS"),
     ("GO", "FIGHTS"),
     ("DA", "FIGHTS"),
-    ("EF", "NEVER PLAYED"),
 ];
 
 /// Each piece comes in two arrangements.
@@ -338,7 +338,7 @@ impl Jukebox {
         for (p, (name, role)) in PIECES.iter().enumerate() {
             let (_, y) = button(p, 0);
             draw_text(fb, LEFT, y + 11, 2, 0x00FFFFFF, name);
-            draw_text(fb, LEFT + 50, y + 11, 2, if *name == "EF" { GOLD } else { 0x00D8E2EE }, role);
+            draw_text(fb, LEFT + 50, y + 11, 2, 0x00D8E2EE, role);
             for (v, (_, _, version)) in VERSIONS.iter().enumerate() {
                 let (x, y) = button(p, v);
                 let since = self.playing.filter(|&(pp, vv, _)| (pp, vv) == (p, v)).map(|(.., since)| since);

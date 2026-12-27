@@ -8,6 +8,19 @@ improvements.
 This is an unofficial fan project, not connected with the game's authors or publisher.
 **You need your own copy of the original game.** None of its data files are included.
 
+## Highlights
+
+- **Four times the battlefields.** The original ships ten arenas for each of its six kinds of
+  terrain but, by a bug, only ever uses six of them. All 60 are now fought on: 24 of them have
+  never been seen in the game before.
+- **A piece of music restored.** The longest track in the game, over seven minutes, was never
+  played. It now takes its turn with the others on the board.
+- **Gamepads** for the battles, one for each player.
+- **The original's bugs fixed**, from walking into walls for good to computer players that
+  got stuck: [the full list](docs/BUGFIXES.md).
+- **Optional enhancements:** a wide, sharp board, sharp battles, Fast Buy, network play over
+  TCP and [more](docs/ENHANCEMENTS.md).
+
 ## Screenshots
 
 ### Sharp battles

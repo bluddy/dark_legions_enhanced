@@ -39,3 +39,4 @@ comments use (`BF-n`).
 | 33 | Computer | It shot, charged and sent waves into trees and rocks. |
 | 34 | Battles | Fast shots could jump over a foe, mostly on diagonals. |
 | 35 | Battles | Only six of each terrain's ten arenas were ever used. |
+| 36 | Music | One of the four board pieces was never played; another played twice in its place. |

@@ -171,7 +171,9 @@ pub enum Lasting {
 const LASTING: [&str; 3] = ["EDGE.RAW", "WATERL.RAW", "MENUF.RAW"];
 
 /// Songs for the board (`0x52DF0`) and for fights (`0x52E00`). Both go by the same count.
-const SONGS: [&[&str]; 2] = [&["ABF.HMP", "CDF.HMP", "CDF.HMP", "GF.HMP"], &["NOF.HMP", "GOF.HMP", "DAF.HMP"]];
+/// The original's board list has CD twice and EF nowhere (`0x52DF0`); EF has the second place
+/// here (BF-36).
+const SONGS: [&[&str]; 2] = [&["ABF.HMP", "CDF.HMP", "EFF.HMP", "GF.HMP"], &["NOF.HMP", "GOF.HMP", "DAF.HMP"]];
 
 impl AudioEngine {
     /// Attempts to open the default audio device, preload `.RAW` SFX, and load an `.sf2` if found.

@@ -48,6 +48,8 @@ In a network game the host's rules (balance and hitboxes) apply to both.
 
 These are not switches.
 
+- **All the arenas:** ten for each terrain, where the original's bug allows six (see
+  [bug 35](BUGFIXES.md)). 24 arenas are seen for the first time.
 - **Fast buy** on the setup screen buys your army directly on the board (DD-13), with
   prices, your gold and an army list. **Buy** is the original's buying screen.
 - **Placing:** large pictures of everything; click a character to see its rings, and add or
@@ -57,6 +59,10 @@ These are not switches.
   wearing a ring white (DD-11).
 - **Network play** over TCP instead of modem or serial cable, with rollback in battles
   (DD-2, DD-4).
-- **Gamepads** in battles, one for each player.
+- **All the music:** the longest piece, which the original never plays, is in the board's
+  rotation (see [bug 36](BUGFIXES.md)).
+- **Gamepads** in battles, one for each player: d-pad or left stick to move, `A` and `B` to
+  attack, `X` both at once, `Y` and the right bumper the added attacks, `Start` to pause.
+- **Screenshots:** `Ctrl+S` on any screen.
 - **Launcher** with key bindings, a choice of soundfont or FM music, and, with `--debug`,
   a debug fight between any two characters and a jukebox.
