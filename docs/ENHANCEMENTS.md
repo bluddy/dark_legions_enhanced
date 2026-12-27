@@ -60,6 +60,8 @@ These are not switches.
   wearing a ring white (DD-11).
 - **Network play** over TCP instead of modem or serial cable, with rollback in battles
   (DD-2, DD-4).
+- **Map editor:** paint your own maps, or change copies of the original ones, from the launcher.
+  In a network game the host's map is sent to the other player.
 - **All the music:** the longest piece, which the original never plays, is in the board's
   rotation (see [bug 36](BUGFIXES.md)).
 - **Gamepads** in battles, one for each player: d-pad or left stick to move, `A` and `B` to
