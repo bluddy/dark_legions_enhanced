@@ -17,6 +17,7 @@ use dl_sim::board_ext::BoardViewport;
 use dl_sim::unit::Unit;
 
 use crate::board_reels::*;
+use crate::renderer::Shadow;
 use crate::board_geometry::Geometry;
 use crate::session::{Event, Happening};
 use crate::sprites::{board_sprite_stem, figure_of, load_sheet, portrait_sprite_stem, Sheet};
@@ -27,6 +28,28 @@ type Tile = (i16, i16);
 const TICK: Duration = Duration::from_millis(10);
 /// Some pictures have no time of their own: they were left up for as long as drawing took.
 const QUICKEST: u32 = 6;
+
+/// What a picture from the sheet `stem` casts.
+fn shadow_of(stem: &str, picture: u8) -> Shadow {
+    // Traps (`TRFIR`, `TRM1B`, `TR1B`), blasts and gates are not anybody. `TROS` is the Troll.
+    let trap = stem.starts_with("TR") && !stem.starts_with("TRO");
+    if trap || ["EXPL", "CGAT", "INSAN"].contains(&stem) {
+        return Shadow::Absent;
+    }
+    // A Phantom casts one only when it is wholly out of the ground, and a Water Elemental
+    // none when it is a puddle or a splash.
+    if stem.starts_with("PHAS") && !matches!(picture, 20..=33 | 54..=60) || stem.starts_with("WATS") && matches!(picture, 0..=2 | 19..=29 | 41) {
+        return Shadow::Absent;
+    }
+    let form = match stem {
+        // The standing figures, two for each character.
+        "ALLFB" => picture / 2,
+        _ if stem.starts_with("WRA") => 13,
+        _ if stem.starts_with("DEM") => 14,
+        _ => 0,
+    };
+    Shadow::of_form(form)
+}
 
 /// A picture that is not simply a unit standing there.
 #[derive(Clone)]
@@ -40,8 +63,7 @@ pub struct Puppet {
     pub row: i16,
     /// Clockwise, in radians.
     pub turned: f32,
-    /// Whether it is somebody standing on the ground, and not a bolt or a fire.
-    pub grounded: bool,
+    pub shadow: Shadow,
 }
 
 /// One picture of the whole board.
@@ -333,8 +355,8 @@ impl<'a> Stage<'a> {
             feet: y.round() as i32,
             row: tile.1,
             turned: 0.0,
-            // Effects have sheets of their own, or hang well above whom they befall.
-            grounded: !stem.starts_with("TR") && !["EXPL", "CGAT", "INSAN"].contains(&stem) && dy > -20,
+            // Effects which hang well above whom they befall cast nothing.
+            shadow: if dy > -20 { shadow_of(stem, picture) } else { Shadow::Absent },
         }
     }
 
@@ -674,7 +696,7 @@ impl<'a> Stage<'a> {
                 let mut bolt = self.puppet("WIZS", 145, player, tile, (0, 0));
                 (bolt.x, bolt.y) = ((start.0 + (end.0 - start.0) * part) as i32, (start.1 + (end.1 - start.1) * part) as i32);
                 bolt.turned = turned;
-                bolt.grounded = false;
+                bolt.shadow = Shadow::Absent;
                 puppets.push(bolt);
             }
             if !puppets.is_empty() {
@@ -1020,7 +1042,7 @@ impl<'a> Stage<'a> {
             feet: y,
             row: 0,
             turned: 0.0,
-            grounded: false,
+            shadow: Shadow::Absent,
         };
         let victim = |y: i32| puppet(&figures, figure, 160, y);
         // The pictures of the void are placed by their left edge.
@@ -1143,6 +1165,20 @@ impl<'a> Stage<'a> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    #[test]
+    fn who_casts_a_shadow() {
+        assert_eq!(shadow_of("TROS", 5), Shadow::Feet, "a Troll walking");
+        assert_eq!(["TRFIR", "TR1B", "TRM2F", "EXPL"].map(|stem| shadow_of(stem, 0)), [Shadow::Absent; 4]);
+        // A Phantom digging, then standing.
+        assert_eq!([0, 19, 20, 33, 34, 53, 54].map(|p| shadow_of("PHAS", p) != Shadow::Absent), [false, false, true, true, false, false, true]);
+        assert_eq!([shadow_of("DEMSZ", 0), shadow_of("WRAS", 0), shadow_of("ALLFB", 28)], [Shadow::Broad; 3]);
     }
 }
 

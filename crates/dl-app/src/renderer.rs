@@ -868,25 +868,26 @@ pub fn render_strategic_og_7x7(
     for obj in back_objs.iter().chain(front_objs) {
         let (Some(a), Some(palette)) = (atlas, &palette) else { break };
         if obj.owner == PUPPET {
-            let Puppet { sheet, picture, y, turned, feet, grounded, .. } = &puppets[obj.sprite_id as usize];
+            let Puppet { sheet, picture, y, turned, feet, shadow, .. } = &puppets[obj.sprite_id as usize];
             if let Some(Some(s)) = sheet.get(*picture) {
-                if shadows && *grounded {
-                    draw_shadow(fb, s, obj.screen_x.into(), *feet);
+                if shadows {
+                    draw_shadow(fb, s, obj.screen_x.into(), *feet, *shadow);
                 }
                 draw_turned(fb, s, obj.screen_x.into(), *y, *turned, palette);
             }
             continue;
         }
         let owner = obj.owner as usize;
+        let unit = (owner != 2).then(|| board.players[owner].units.get((obj.sprite_id as usize - 1) % 100)).flatten();
         let figure = if owner == 2 {
             a.figures.get(obj.sprite_id as usize).and_then(Option::as_ref)
         } else {
-            let slot = (obj.sprite_id as usize - 1) % 100;
-            board.players[owner].units.get(slot).and_then(|unit| a.figure(unit, owner))
+            unit.and_then(|unit| a.figure(unit, owner))
         };
         if let Some(s) = figure {
             if shadows && !(owner == 2 && ROCKS.contains(&obj.sprite_id)) {
-                draw_shadow(fb, s, obj.screen_x.into(), obj.screen_y.into());
+                let shadow = unit.map_or(Shadow::Feet, |unit| Shadow::of_form(unit.form()));
+                draw_shadow(fb, s, obj.screen_x.into(), obj.screen_y.into(), shadow);
             }
             fb.blit_indexed(obj.screen_x as i32 - s.ox, obj.screen_y as i32 - s.oy, s.width, s.height, &s.pixels, palette);
         }
@@ -904,13 +905,39 @@ pub static SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// The pictures of rocks among those of the board's figures. Their shadows are painted on.
 const ROCKS: std::ops::RangeInclusive<u16> = 95..=100;
 
+/// What something on the board casts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shadow {
+    /// Nothing: a bolt or a fire, or somebody still in the ground.
+    Absent,
+    /// As wide as the foot of the picture.
+    Feet,
+    /// As wide as the whole picture, for those far bigger than what they stand on.
+    Broad,
+}
+
+impl Shadow {
+    /// A character's, by what they are. Demons are massive, and a Wraith hangs over a narrow tail.
+    pub fn of_form(form: u8) -> Self {
+        match form {
+            13 | 14 => Self::Broad,
+            _ => Self::Feet,
+        }
+    }
+}
+
 /// Darkens the ground under something whose picture stands with its origin at `(x, y)`. It is flat,
 /// as the rocks' own shadows are, as wide as the foot of the picture, and reaches further to the
 /// left, the light coming from the upper right.
-fn draw_shadow(fb: &mut Framebuffer, s: &DecodedSprite, x: i32, y: i32) {
+fn draw_shadow(fb: &mut Framebuffer, s: &DecodedSprite, x: i32, y: i32, shadow: Shadow) {
     let opaque = |row: usize| s.pixels[row * s.width..][..s.width].iter().enumerate().filter(|p| *p.1 != 0).map(|p| p.0);
     let Some(foot) = (0..s.height).rev().find(|&row| opaque(row).next().is_some()) else { return };
-    let columns = || (foot.saturating_sub(7)..=foot).flat_map(opaque);
+    let top = match shadow {
+        Shadow::Absent => return,
+        Shadow::Feet => foot.saturating_sub(7),
+        Shadow::Broad => 0,
+    };
+    let columns = || (top..=foot).flat_map(opaque);
     let (Some(first), Some(last)) = (columns().min(), columns().max()) else { return };
     let (left, right) = ((x - s.ox + first as i32 - 5) as f32, (x - s.ox + last as i32 + 2) as f32);
     let (middle, half) = ((left + right) / 2.0, ((right - left) / 2.0).max(4.0));

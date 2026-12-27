@@ -2860,7 +2860,7 @@ fn main() {
                     if in_perspective && p.show_toolbar && !aiming && p.button_at(ox, oy).is_none() {
                         return;
                     }
-                    if (p.og_strategic_res || p.overhead_view) && on_end_turn(p.overhead_view, ox, oy) {
+                    if p.is_my_turn() && (p.og_strategic_res || p.overhead_view) && on_end_turn(p.overhead_view, ox, oy) {
                         p.confirm_end = true;
                         if let Some(a) = &p.audio {
                             a.play("BUTTON.RAW");
@@ -2875,6 +2875,8 @@ fn main() {
                                 a.play("BUTTON.RAW");
                             }
                             match btn_id {
+                                // The orders wait for one's own turn.
+                                10..=16 if !p.is_my_turn() => {}
                                 4 => {
                                     p.confirm_leave = true;
                                 }
@@ -2992,6 +2994,10 @@ fn main() {
                         p.cam_x = (mx - 12).clamp(0, (p.session.board.width as i32).saturating_sub(1));
                         p.cam_y = (my - 8).clamp(0, (p.session.board.height as i32).saturating_sub(1));
                         window.request_redraw();
+                        return;
+                    }
+                    // Nor is anything on the board to be picked while the peer has the turn.
+                    if !p.is_my_turn() {
                         return;
                     }
                     let (tx, ty) = if p.overhead_view {
@@ -3213,9 +3219,9 @@ fn main() {
                                         a.play("BUTTON.RAW");
                                     }
                                 }
-                            } else if p.active_cursor == 1 {
-                                p.inspect_unit_id = Some(occ);
                             }
+                            // Nobody else's card is to be seen: the original takes a click only on
+                            // a unit of whoever has the turn (`0x3580A`).
                         } else {
                             p.selected_slot = None;
                             p.reachable.clear();
