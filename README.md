@@ -8,6 +8,34 @@ improvements.
 This is an unofficial fan project, not connected with the game's authors or publisher.
 **You need your own copy of the original game.** None of its data files are included.
 
+## Screenshots
+
+### Sharp battles
+
+With the fighters far apart, the whole arena is in view. The original shrinks it to half size;
+Enhanced shows every pixel of it.
+
+![The whole arena: a Wizard and an Orc far apart](docs/screenshots/battle-whole-arena.png)
+
+Up close the view zooms in, as it always did. New are the colours in the stamina bars, which
+show the best attack each fighter can afford: blue for the first, purple for the second, white
+for the third.
+
+![Close up: the Wizard and the Orc, with coloured stamina bars](docs/screenshots/battle-close-up.png)
+
+### Fast Buy
+
+Buy your army right on the board: pick a character from the bar and click where it goes. The
+original buying screen is still there too.
+
+![Buying and placing on the board in one screen](docs/screenshots/fast-buy.png)
+
+### The wide board
+
+More of the battlefield at once, drawn sharp, here with the grid on.
+
+![The wide board view with several units](docs/screenshots/wide-board.png)
+
 ## Playing
 
 1. Download the package for your system from the [releases page](../../releases) and unpack it.
