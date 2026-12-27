@@ -103,6 +103,15 @@ impl Framebuffer {
         }
     }
 
+    /// Darkens what was drawn at a pixel, leaving alone one with nothing on it.
+    pub fn shade(&mut self, x: usize, y: usize) {
+        let pixel = &mut self.pixels[y * self.width + x];
+        if *pixel != CLEAR {
+            // Half of each of red, green and blue, and a little less.
+            *pixel = ((*pixel >> 1) & 0x007F_7F7F) - ((*pixel >> 4) & 0x000F_0F0F);
+        }
+    }
+
     /// Nearest-neighbor blits this framebuffer into a `softbuffer` destination buffer.
     /// A 320x200 sheet with nothing on it, to draw on and lay over a frame with [`Self::lay_over`].
     pub fn layer() -> Self {

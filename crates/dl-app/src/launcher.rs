@@ -15,6 +15,7 @@ pub enum LauncherAction {
     ToggleHitboxes,
     ToggleNewBalance,
     ToggleShotBlood,
+    ToggleShadows,
     ToggleSharpFarView,
     ToggleWideBoard,
     ToggleStaminaColours,
@@ -75,6 +76,7 @@ pub fn launcher_buttons(options: bool, debug: bool) -> Vec<ButtonRect> {
         ToggleStaminaColours,
         ToggleShotBlood,
         NextBoardSpeed,
+        ToggleShadows,
     ];
     for (i, action) in differences.into_iter().enumerate() {
         let (column, row) = (i as i32 % 2, i as i32 / 2);
@@ -205,6 +207,12 @@ pub fn render_launcher(fb: &mut Framebuffer, cfg: &LauncherConfig, status_msg: &
                 if cfg.shot_blood { "HIT BLOOD: ON" } else { "HIT BLOOD: OFF" },
                 "",
             ),
+            LauncherAction::ToggleShadows => (
+                0x00242C3D,
+                0x004B6690,
+                if cfg.shadows { "SHADOWS: ON" } else { "SHADOWS: OFF" },
+                "",
+            ),
             LauncherAction::NextBoardSpeed => (0x00242C3D, 0x004B6690, speed_label.as_str(), ""),
             LauncherAction::DebugFight => (0x00242C3D, 0x004B6690, "DEBUG FIGHT", ""),
             LauncherAction::KeyBindings => (0x00242C3D, 0x004B6690, "KEY BINDINGS", ""),
@@ -263,6 +271,7 @@ mod tests {
             link_address: String::new(),
             link_port: 7777,
             shot_blood: false,
+            shadows: false,
             board_speed: 150,
             keys: Default::default(),
             options: Default::default(),

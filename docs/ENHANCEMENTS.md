@@ -13,6 +13,7 @@ try the other two. A new installation is Original.
 | Far battle view: sharp (DD-9) | Fighters far apart are shown at full detail, not halved | on |
 | Stamina colours (DD-12) | The stamina bar shows which attacks can be afforded | on |
 | Hit blood | Every shot that does harm draws blood (the original: only the Thief's knife) | on |
+| Shadows | Figures and trees on the board cast a shadow like the one painted on the rocks | on |
 | Board speed | Walks, powers and traps on the board at 1x, 1.5x, 2x or 3x | 3x |
 | Drawn hitboxes (DD-5) | Blows land where the pictures touch, not in fixed boxes | off |
 

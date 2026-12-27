@@ -87,6 +87,7 @@ pub struct Edition {
     pub stamina_colours: bool,
     pub shot_blood: bool,
     pub board_speed: u32,
+    pub shadows: bool,
 }
 
 impl Edition {
@@ -98,6 +99,7 @@ impl Edition {
         stamina_colours: false,
         shot_blood: false,
         board_speed: BOARD_SPEEDS[0],
+        shadows: false,
     };
     /// The drawn hitboxes are left out until they have been adjusted.
     pub const ENHANCED: Self = Self {
@@ -108,6 +110,7 @@ impl Edition {
         stamina_colours: true,
         shot_blood: true,
         board_speed: BOARD_SPEEDS[3],
+        shadows: true,
     };
 
     fn to_line(self) -> String {
@@ -120,16 +123,20 @@ impl Edition {
             self.shot_blood,
         ]
         .map(|on| u8::from(on).to_string());
-        format!("{},{}", flags.join(","), self.board_speed)
+        format!("{},{},{}", flags.join(","), self.board_speed, u8::from(self.shadows))
     }
 
     fn from_line(line: &str) -> Option<Self> {
         let mut numbers: Vec<u32> = line.split(',').map_while(|n| n.trim().parse().ok()).collect();
-        // Once the buying screen was among them, in fifth place.
-        if numbers.len() == 8 {
+        // Once the buying screen was among them, in fifth place, and the speed last.
+        if numbers.len() == 8 && numbers[7] >= BOARD_SPEEDS[0] {
             numbers.remove(4);
         }
-        let &[balance, hitboxes, wide, far, stamina, blood, speed] = &numbers[..] else { return None };
+        // Lines from before there were shadows end with the speed.
+        if numbers.len() == 7 {
+            numbers.push(0);
+        }
+        let &[balance, hitboxes, wide, far, stamina, blood, speed, shadows] = &numbers[..] else { return None };
         Some(Self {
             new_balance: balance != 0,
             drawn_hitboxes: hitboxes != 0,
@@ -138,6 +145,7 @@ impl Edition {
             stamina_colours: stamina != 0,
             shot_blood: blood != 0,
             board_speed: BOARD_SPEEDS.into_iter().find(|&s| s == speed)?,
+            shadows: shadows != 0,
         })
     }
 }
@@ -172,6 +180,8 @@ pub struct LauncherConfig {
     pub new_balance: bool,
     /// Draw blood where a shot lands, not only the Thief's knife.
     pub shot_blood: bool,
+    /// Figures and trees on the board cast shadows.
+    pub shadows: bool,
     /// One of [`BOARD_SPEEDS`]. Fights always go at the original's speed.
     pub board_speed: u32,
     pub keys: KeyMap,
@@ -202,6 +212,7 @@ impl LauncherConfig {
         let mut link_address = "127.0.0.1".to_string();
         let mut link_port = 7777;
         let mut shot_blood = false;
+        let mut shadows = false;
         let mut board_speed = BOARD_SPEEDS[0];
         let mut keys = KeyMap::default();
         let mut options = BoardOptions::default();
@@ -230,6 +241,7 @@ impl LauncherConfig {
                         "sharp_far_view" => sharp_far_view = v.eq_ignore_ascii_case("true") || v == "1",
                         "new_balance" => new_balance = v.eq_ignore_ascii_case("true") || v == "1",
                         "shot_blood" => shot_blood = v.eq_ignore_ascii_case("true") || v == "1",
+                        "shadows" => shadows = v.eq_ignore_ascii_case("true") || v == "1",
                         "board_speed" => {
                             let known = v.parse().ok().filter(|speed| BOARD_SPEEDS.contains(speed));
                             board_speed = known.unwrap_or(board_speed);
@@ -324,6 +336,7 @@ impl LauncherConfig {
             link_address,
             link_port,
             shot_blood,
+            shadows,
             board_speed,
             keys,
             options,
@@ -344,6 +357,7 @@ impl LauncherConfig {
             stamina_colours: self.stamina_colours,
             shot_blood: self.shot_blood,
             board_speed: self.board_speed,
+            shadows: self.shadows,
         }
     }
 
@@ -373,6 +387,7 @@ impl LauncherConfig {
             stamina_colours: self.stamina_colours,
             shot_blood: self.shot_blood,
             board_speed: self.board_speed,
+            shadows: self.shadows,
         } = edition;
     }
 
@@ -421,7 +436,7 @@ impl LauncherConfig {
             MusicMode::Opl => "opl",
         };
         let content = format!(
-            "game_dir={}\nsoundfont={}\nno_music={}\nmusic_mode={}\ndrawn_hitboxes={}\nnew_balance={}\nsharp_far_view={}\nstamina_colours={}\nwide_board={}\nboard_speed={}\nshot_blood={}\nlink_address={}\nlink_port={}\n{}{}{}",
+            "game_dir={}\nsoundfont={}\nno_music={}\nmusic_mode={}\ndrawn_hitboxes={}\nnew_balance={}\nsharp_far_view={}\nstamina_colours={}\nwide_board={}\nboard_speed={}\nshot_blood={}\nshadows={}\nlink_address={}\nlink_port={}\n{}{}{}",
             self.game_dir.display(),
             sf,
             self.no_music,
@@ -433,6 +448,7 @@ impl LauncherConfig {
             self.wide_board,
             self.board_speed,
             self.shot_blood,
+            self.shadows,
             self.link_address,
             self.link_port,
             self.custom.map_or(String::new(), |e| format!("custom={}\n", e.to_line())),
@@ -450,6 +466,16 @@ impl LauncherConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_mix_from_before_shadows_is_still_read() {
+        let read = |line| Edition::from_line(line).expect("a mix");
+        // With the buying screen, without it, and with shadows.
+        assert_eq!(read("1,0,1,0,1,1,0,300"), read("1,0,1,0,1,0,300"));
+        assert!(!read("1,0,1,0,1,0,300").shadows);
+        assert!(read("1,0,1,0,1,0,300,1").shadows);
+        assert_eq!(Edition::from_line(&Edition::ENHANCED.to_line()), Some(Edition::ENHANCED));
+    }
 
     #[test]
     fn a_mix_saved_with_the_buying_screen_still_reads() {

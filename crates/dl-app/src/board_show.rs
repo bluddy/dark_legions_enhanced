@@ -40,6 +40,8 @@ pub struct Puppet {
     pub row: i16,
     /// Clockwise, in radians.
     pub turned: f32,
+    /// Whether it is somebody standing on the ground, and not a bolt or a fire.
+    pub grounded: bool,
 }
 
 /// One picture of the whole board.
@@ -331,6 +333,8 @@ impl<'a> Stage<'a> {
             feet: y.round() as i32,
             row: tile.1,
             turned: 0.0,
+            // Effects have sheets of their own, or hang well above whom they befall.
+            grounded: !stem.starts_with("TR") && !["EXPL", "CGAT", "INSAN"].contains(&stem) && dy > -20,
         }
     }
 
@@ -670,6 +674,7 @@ impl<'a> Stage<'a> {
                 let mut bolt = self.puppet("WIZS", 145, player, tile, (0, 0));
                 (bolt.x, bolt.y) = ((start.0 + (end.0 - start.0) * part) as i32, (start.1 + (end.1 - start.1) * part) as i32);
                 bolt.turned = turned;
+                bolt.grounded = false;
                 puppets.push(bolt);
             }
             if !puppets.is_empty() {
@@ -1015,6 +1020,7 @@ impl<'a> Stage<'a> {
             feet: y,
             row: 0,
             turned: 0.0,
+            grounded: false,
         };
         let victim = |y: i32| puppet(&figures, figure, 160, y);
         // The pictures of the void are placed by their left edge.

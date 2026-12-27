@@ -2625,6 +2625,10 @@ fn main() {
                                 cfg.shot_blood = !cfg.shot_blood;
                                 let _ = cfg.save_to_file(&launcher_cfg());
                             }
+                            LauncherAction::ToggleShadows => {
+                                cfg.shadows = !cfg.shadows;
+                                let _ = cfg.save_to_file(&launcher_cfg());
+                            }
                             LauncherAction::ToggleHitboxes => {
                                 cfg.drawn_hitboxes = !cfg.drawn_hitboxes;
                                 let _ = cfg.save_to_file(&launcher_cfg());
@@ -3938,6 +3942,7 @@ fn main() {
                 if matches!(&app_state, AppState::Playing(p)
                     if p.shot().is_none() && (p.unsettled() || p.computer_to_play())) => {}
             WindowEvent::RedrawRequested => {
+                renderer::SHADOWS.store(cfg.shadows, std::sync::atomic::Ordering::Relaxed);
                 let size = window.inner_size();
                 let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
                     return;

@@ -852,6 +852,7 @@ pub fn render_strategic_og_7x7(
         });
     }
 
+    let shadows = SHADOWS.load(std::sync::atomic::Ordering::Relaxed);
     queue.objects.sort_by(compare_draw_order);
     let (active_bx, active_by) = selected_slot
         .and_then(|s| board.players[active_player].units.get(s))
@@ -867,8 +868,11 @@ pub fn render_strategic_og_7x7(
     for obj in back_objs.iter().chain(front_objs) {
         let (Some(a), Some(palette)) = (atlas, &palette) else { break };
         if obj.owner == PUPPET {
-            let Puppet { sheet, picture, y, turned, .. } = &puppets[obj.sprite_id as usize];
+            let Puppet { sheet, picture, y, turned, feet, grounded, .. } = &puppets[obj.sprite_id as usize];
             if let Some(Some(s)) = sheet.get(*picture) {
+                if shadows && *grounded {
+                    draw_shadow(fb, s, obj.screen_x.into(), *feet);
+                }
                 draw_turned(fb, s, obj.screen_x.into(), *y, *turned, palette);
             }
             continue;
@@ -881,12 +885,45 @@ pub fn render_strategic_og_7x7(
             board.players[owner].units.get(slot).and_then(|unit| a.figure(unit, owner))
         };
         if let Some(s) = figure {
+            if shadows && !(owner == 2 && ROCKS.contains(&obj.sprite_id)) {
+                draw_shadow(fb, s, obj.screen_x.into(), obj.screen_y.into());
+            }
             fb.blit_indexed(obj.screen_x as i32 - s.ox, obj.screen_y as i32 - s.oy, s.width, s.height, &s.pixels, palette);
         }
     }
 
     if geo.tiles == 7 {
         draw_frame_border(fb, atlas);
+    }
+}
+
+/// Whether figures and trees on the board cast a shadow. The original draws none but the rocks',
+/// which is part of their pictures.
+pub static SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pictures of rocks among those of the board's figures. Their shadows are painted on.
+const ROCKS: std::ops::RangeInclusive<u16> = 95..=100;
+
+/// Darkens the ground under something whose picture stands with its origin at `(x, y)`. It is flat,
+/// as the rocks' own shadows are, as wide as the foot of the picture, and reaches further to the
+/// left, the light coming from the upper right.
+fn draw_shadow(fb: &mut Framebuffer, s: &DecodedSprite, x: i32, y: i32) {
+    let opaque = |row: usize| s.pixels[row * s.width..][..s.width].iter().enumerate().filter(|p| *p.1 != 0).map(|p| p.0);
+    let Some(foot) = (0..s.height).rev().find(|&row| opaque(row).next().is_some()) else { return };
+    let columns = || (foot.saturating_sub(7)..=foot).flat_map(opaque);
+    let (Some(first), Some(last)) = (columns().min(), columns().max()) else { return };
+    let (left, right) = ((x - s.ox + first as i32 - 5) as f32, (x - s.ox + last as i32 + 2) as f32);
+    let (middle, half) = ((left + right) / 2.0, ((right - left) / 2.0).max(4.0));
+    for (dy, reach) in [(-4, 0.55), (-3, 0.8), (-2, 0.95), (-1, 1.0), (0, 0.95), (1, 0.75)] {
+        let row = y + dy;
+        if row < 0 || row >= fb.height as i32 {
+            continue;
+        }
+        let across = (middle - half * reach).round() as i32..=(middle + half * reach).round() as i32;
+        let width = fb.width as i32;
+        for column in across.filter(|c| (0..width).contains(c)) {
+            fb.shade(column as usize, row as usize);
+        }
     }
 }
 
