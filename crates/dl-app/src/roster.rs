@@ -9,7 +9,8 @@ use dl_sim::unit::Unit;
 
 use crate::font::{blit_sup1, draw_og_text, draw_og_text_in};
 use crate::lore::NAMES;
-use crate::viewport::Framebuffer;
+use crate::shop::{overlay, ZOOM};
+use crate::viewport::{Framebuffer, ViewMode};
 
 /// Names on a page.
 const PAGE: usize = 20;
@@ -51,6 +52,11 @@ pub struct Roster {
     picked: usize,
     /// The arrow held by the mouse, down rather than up, and when it last moved the list.
     held: Option<(bool, Instant)>,
+    /// Where the mouse opened it, out of which it grows and into which it goes back.
+    from: (i32, i32),
+    /// Since when it grows, or goes.
+    since: Instant,
+    goes: bool,
 }
 
 /// The living members of an army, each with its place in it.
@@ -59,14 +65,37 @@ fn living(army: &[Unit]) -> Vec<(usize, &Unit)> {
 }
 
 impl Roster {
-    pub fn open(game_dir: &Path, owner: usize) -> Self {
+    pub fn open(game_dir: &Path, owner: usize, from: (i32, i32)) -> Self {
         let picture = std::fs::read(game_dir.join("VIEWARMY.GIF"))
             .ok()
             .and_then(|bytes| GifImage::parse(&bytes).ok());
-        Self { picture, owner, top: 0, picked: 0, held: None }
+        Self { picture, owner, top: 0, picked: 0, held: None, from, since: Instant::now(), goes: false }
+    }
+
+    /// Sends it back to where it came from (`0x42BB4`).
+    pub fn close(&mut self) {
+        if !self.goes {
+            (self.goes, self.since, self.held) = (true, Instant::now(), None);
+        }
+    }
+
+    fn zoom_steps(&self, now: Instant) -> i32 {
+        (now.saturating_duration_since(self.since).as_millis() / ZOOM.as_millis()).min(10) as i32
+    }
+
+    fn zooms(&self, now: Instant) -> bool {
+        self.goes || self.zoom_steps(now) < 10
+    }
+
+    /// Whether it has gone for good.
+    pub fn is_gone(&self, now: Instant) -> bool {
+        self.goes && self.zoom_steps(now) >= 9
     }
 
     pub fn click(&mut self, x: i32, y: i32, army: &[Unit]) -> Click {
+        if self.goes {
+            return Click::Stay;
+        }
         let count = living(army).len();
         if (160..=180).contains(&x) && (178..=196).contains(&y) {
             return Click::Leave;
@@ -103,13 +132,21 @@ impl Roster {
         self.held.take().is_some()
     }
 
-    /// When a held arrow next moves the list.
+    /// When a held arrow next moves the list, or there is a next picture of its growing.
     pub fn due(&self) -> Option<Instant> {
+        let now = Instant::now();
+        if self.zooms(now) {
+            return Some(now + ZOOM);
+        }
         self.held.map(|(_, at)| at + REPEAT)
     }
 
     /// Runs a held arrow. Says whether the screen changed.
     pub fn repeat(&mut self, now: Instant, army: &[Unit]) -> bool {
+        // One more picture after the last step shows it whole.
+        if self.goes || now.saturating_duration_since(self.since) < ZOOM * 12 {
+            return true;
+        }
         let Some((down, at)) = self.held.filter(|&(_, at)| now >= at + REPEAT) else {
             return false;
         };
@@ -140,7 +177,20 @@ impl Roster {
     }
 
     /// `holder` is the place of the Orb Holder in the army.
-    pub fn draw(&self, fb: &mut Framebuffer, army: &[Unit], holder: Option<usize>) {
+    pub fn draw(&self, fb: &mut Framebuffer, army: &[Unit], holder: Option<usize>, now: Instant) {
+        if !self.zooms(now) {
+            return self.draw_whole(fb, army, holder);
+        }
+        let step = self.zoom_steps(now);
+        let (size, part) = if self.goes { (90 - 10 * step, step + 1) } else { (10 * step, 10 - step) };
+        if size > 0 {
+            let mut screen = Framebuffer::new(ViewMode::Battle);
+            self.draw_whole(&mut screen, army, holder);
+            overlay(fb, &screen, size, (self.from.0 / 10 * part, self.from.1 / 10 * part), None);
+        }
+    }
+
+    fn draw_whole(&self, fb: &mut Framebuffer, army: &[Unit], holder: Option<usize>) {
         fb.clear(0);
         self.copy(fb, [0, 0, 320, 200], (0, 0));
         // The arrows are drawn apart in the picture, and go to the left edge (`0x4D0B4`).
@@ -240,7 +290,7 @@ mod tests {
     #[test]
     fn the_list_scrolls_only_as_far_as_the_army_goes() {
         let army: Vec<Unit> = (0..22).map(|_| dl_sim::placement::new_unit(3, 3).unwrap()).collect();
-        let mut roster = Roster::open(Path::new("nowhere"), 0);
+        let mut roster = Roster::open(Path::new("nowhere"), 0, (200, 100));
         for _ in 0..5 {
             roster.click(10, 110, &army);
         }
@@ -252,5 +302,25 @@ mod tests {
         }
         assert_eq!(roster.top, 0);
         assert!(matches!(roster.click(170, 185, &army), Click::Leave));
+    }
+
+    #[test]
+    fn it_grows_out_of_the_mouse_and_goes_back() {
+        let army: Vec<Unit> = (0..3).map(|_| dl_sim::placement::new_unit(3, 3).unwrap()).collect();
+        let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        crate::font::init_og_font(&game_dir);
+        let mut roster = Roster::open(&game_dir, 0, (200, 100));
+        // How much of the board it hides.
+        let hidden = |roster: &Roster, steps: u32| {
+            let mut fb = Framebuffer::new(ViewMode::Battle);
+            fb.clear(0x0012_3456);
+            roster.draw(&mut fb, &army, None, roster.since + ZOOM * steps);
+            fb.pixels.iter().filter(|&&p| p != 0x0012_3456).count()
+        };
+        assert_eq!([0, 5, 10].map(|steps| hidden(&roster, steps)), [0, 160 * 100, 64_000]);
+        assert!(!roster.is_gone(roster.since + ZOOM * 20));
+        roster.close();
+        assert_eq!([0, 4].map(|steps| hidden(&roster, steps)), [288 * 180, 160 * 100]);
+        assert!(!roster.is_gone(roster.since + ZOOM * 8) && roster.is_gone(roster.since + ZOOM * 9));
     }
 }

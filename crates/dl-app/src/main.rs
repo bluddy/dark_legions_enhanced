@@ -288,6 +288,12 @@ struct PlayingState {
     tool_in: Option<(usize, std::time::Instant)>,
     /// Something to know, in a box until it is answered.
     notice: Option<String>,
+    /// More to say in a box, once there is nothing else going on.
+    to_tell: std::collections::VecDeque<String>,
+    /// The box says whose turn it is, on a black screen, and nothing goes on before it is seen.
+    turn_box: bool,
+    /// Who has been told that their Orb Holder's life force is going.
+    told_of_holder: [bool; 2],
     /// The last `status_msg` seen, and when it came.
     said: (String, std::time::Instant),
     /// Asking whether to end the turn.
@@ -368,6 +374,9 @@ fn unit_by_id_mut(board: &mut StrategicBoard, uid: u16) -> Option<&mut dl_sim::u
     };
     board.players.get_mut(owner)?.units.get_mut(slot)
 }
+
+/// (`0x35B30`)
+const NO_MOVES: &str = "YOU HAVE EXHAUSTED ALL YOUR MOVES FOR THIS TURN.";
 
 /// Between the steps of a view scrolled by the pointer at its edge.
 const EDGE_SCROLL: std::time::Duration = std::time::Duration::from_millis(140);
@@ -532,6 +541,7 @@ impl PlayingState {
             // Starting counts it up, and both sides must come to the same number.
             p.battle_seq = fight - 1;
         }
+        p.see_notice();
         p.start_battle(&local, 1, 101, debug_fight::TILE.0, debug_fight::TILE.1);
         p.battle.c0.tune = setup.tune_of(0);
         p.battle.c1.tune = setup.tune_of(1);
@@ -643,7 +653,7 @@ impl PlayingState {
             }
         };
 
-        let st = Self {
+        let mut st = Self {
             arena,
             atlas,
             audio,
@@ -746,6 +756,9 @@ impl PlayingState {
             confirm_menu: false,
             roster: None,
             notice: None,
+            to_tell: Default::default(),
+            turn_box: false,
+            told_of_holder: [false; 2],
             pressed: None,
             tool_in: None,
             said: (String::new(), std::time::Instant::now()),
@@ -764,6 +777,7 @@ impl PlayingState {
             next_fight: None,
             inspect_unit_id: None,
         };
+        st.show_whose_turn();
         Ok(st)
     }
 
@@ -790,7 +804,7 @@ impl PlayingState {
     /// Whether something has happened that is still to be shown, or to have its consequences.
     fn unsettled(&self) -> bool {
         let happened = self.session.events.as_ref().is_some_and(|events| !events.is_empty());
-        !self.in_battle && self.debug.is_none() && (happened || self.show.is_some() || self.next_fight.is_some())
+        !self.in_battle && !self.turn_box && self.debug.is_none() && (happened || self.show.is_some() || self.next_fight.is_some())
     }
 
     fn shot(&self) -> Option<&Shot> {
@@ -800,6 +814,9 @@ impl PlayingState {
     /// Goes on with what is being shown, and returns when the next picture is due, or nothing once
     /// all has been seen. `changed` is set if there is something new to draw.
     fn play_show(&mut self, now: std::time::Instant, changed: &mut bool) -> Option<std::time::Instant> {
+        if self.turn_box {
+            return None;
+        }
         let events = self.session.events.as_mut().map(std::mem::take).unwrap_or_default();
         if !events.is_empty() {
             *changed = true;
@@ -878,13 +895,53 @@ impl PlayingState {
         self.session.perform(self.active_player, action, net)
     }
 
-    /// Whose turn it is, or what came of an order they gave.
+    /// Whether the one whose turn it is sits here.
+    fn plays_here(&self) -> bool {
+        self.player_human[self.active_player] && self.viewer().is_none_or(|v| v == self.active_player)
+    }
+
+    /// Says whose turn it is, if two people play, before anything of theirs is shown (`0x353D0`).
+    fn show_whose_turn(&mut self) {
+        if self.player_human == [true, true] && self.plays_here() {
+            self.notice = Some(format!("PLAYER {} ...", self.active_player + 1));
+            self.turn_box = true;
+        }
+    }
+
+    /// Whose turn it is, and what came of the orders they gave.
     fn announce_turn(&mut self) {
-        let shown = self.player_human[self.active_player] && self.viewer().is_none_or(|v| v == self.active_player);
-        self.status_msg = match self.session.notices.first() {
-            Some(notice) if shown => notice.to_string(),
-            _ => format!("PLAYER {} TURN", self.active_player + 1),
-        };
+        self.status_msg = format!("PLAYER {} TURN", self.active_player + 1);
+        let told = std::mem::take(&mut self.session.notices);
+        if !self.plays_here() {
+            return;
+        }
+        self.show_whose_turn();
+        told.into_iter().for_each(|text| self.tell(text));
+        // Once a game (`0x3BDB4`, `0x3540C`).
+        let player = self.active_player;
+        let holder = unit_by_id(&self.session.board, self.session.board.orb_alive[player]);
+        if holder.is_some_and(|unit| unit.revitalization() < 0) && !self.told_of_holder[player] {
+            self.told_of_holder[player] = true;
+            self.tell("YOUR ORBKEEPER'S LIFEFORCE REGENERATION HAS BECOME NEGATIVE.");
+        }
+    }
+
+    /// Says something in a box, after all that is still to be shown.
+    fn tell(&mut self, text: &str) {
+        self.to_tell.push_back(text.to_string());
+    }
+
+    /// Opens the box with the next thing to say. Returns whether there was one.
+    fn tell_next(&mut self) -> bool {
+        if self.in_battle || self.unsettled() || self.covered() {
+            return false;
+        }
+        self.notice = self.to_tell.pop_front();
+        self.notice.is_some()
+    }
+
+    fn see_notice(&mut self) {
+        (self.notice, self.turn_box) = (None, false);
     }
 
     fn open_picker(&mut self, caster_slot: usize, at: Option<(i16, i16)>) {
@@ -950,7 +1007,7 @@ impl PlayingState {
             return;
         };
         match self.session.orders.find_by_unit(id) {
-            Some(order) if order.is_insanity => self.status_msg = "THIS CREATURE IS INSANE!".to_string(),
+            Some(order) if order.is_insanity => self.tell("THIS CREATURE IS INSANE!"),
             Some(_) => self.confirm_order = Some(order_type),
             None => self.pick_order_target(order_type),
         }
@@ -1146,7 +1203,7 @@ impl PlayingState {
         };
         if tiles.is_empty() {
             self.active_cursor = 0;
-            self.status_msg = none.to_string();
+            self.tell(none);
             return;
         }
         self.reachable = tiles;
@@ -1163,7 +1220,8 @@ impl PlayingState {
             let there = self.session.board.occupancy_at(tile.0 as usize, tile.1 as usize).unwrap_or(0);
             self.give_order(order_type, tile, there);
         } else {
-            self.status_msg = "CANCELLED!".to_string();
+            self.status_msg.clear();
+            self.tell("CANCELLED!");
         }
     }
 
@@ -1175,21 +1233,39 @@ impl PlayingState {
         self.session.alert = self.alert_enabled && self.net_tx.is_none();
         let action =
             GameAction::IssueOrder { unit_id, order_type: order_type as u8, x: x as u8, y: y as u8, target_unit_id };
-        self.status_msg = match self.perform(action) {
-            ActionOutcome::Rejected(why) => why.to_string(),
-            ActionOutcome::Ordered { spotted: true, .. } => "AN ENEMY COMES INTO SIGHT!".to_string(),
+        self.status_msg.clear();
+        let outcome = self.perform(action);
+        if let ActionOutcome::Rejected(why) = outcome {
+            self.tell(why);
+        } else {
+            self.tell("ORDER CONFIRMED");
+        }
+        match outcome {
+            ActionOutcome::Ordered { spotted: true, .. } => self.tell("AN ENEMY COMES INTO SIGHT!"),
             ActionOutcome::Ordered { outcome: MoveOutcome::TriggeredTrap { trap_byte }, .. } => {
-                TrapType::from_trap_byte(trap_byte).map_or("TRAP!".to_string(), |trap| format!("{trap:?} TRAP!"))
+                self.status_msg =
+                    TrapType::from_trap_byte(trap_byte).map_or("TRAP!".to_string(), |trap| format!("{trap:?} TRAP!"));
             }
             ActionOutcome::Ordered { outcome: MoveOutcome::EnteredCombat { defender_unit_id: foe }, .. } => {
                 let at = unit_by_id(&self.session.board, foe).map(|u| (u.x(), u.y()));
                 self.next_fight = at.map(|(x, y)| (unit_id, foe, x, y));
-                "ORDER CONFIRMED".to_string()
+                // The fight says enough.
+                self.to_tell.clear();
             }
-            _ => "ORDER CONFIRMED".to_string(),
-        };
+            _ => {}
+        }
         self.selected_slot = None;
         self.reachable.clear();
+    }
+
+    /// Takes back a unit's order (`0x14FF4`).
+    fn cancel_order(&mut self, unit_id: u16) {
+        match self.perform(GameAction::CancelOrder { unit_id }) {
+            ActionOutcome::OrderCancelled(Some(_)) => self.tell("ORDER CANCELLED!"),
+            ActionOutcome::Rejected(why) => self.tell(why),
+            // It had none.
+            _ => {}
+        }
     }
 
     fn cast_selected_special(&mut self) {
@@ -2010,6 +2086,9 @@ fn carry_on(
     cfg: &LauncherConfig,
     global_audio: &mut Option<AudioEngine>,
 ) -> (bool, Option<AppState>) {
+    if p.turn_box {
+        return (false, None);
+    }
     if let Some((attacker, defender, x, y)) = p.next_fight.take() {
         p.start_battle(cfg, attacker, defender, x, y);
         return (true, None);
@@ -2927,7 +3006,7 @@ fn main() {
                                 6 => {
                                     // One's own army: in a network game, not the one whose turn it is.
                                     let owner = p.local_player.unwrap_or(p.active_player);
-                                    p.roster = Some(roster::Roster::open(&cfg.game_dir, owner));
+                                    p.roster = Some(roster::Roster::open(&cfg.game_dir, owner, (ox, oy)));
                                 }
                                 7 => {
                                     // `move_check` case 7: open interactive `OPTIONS.GIF` (`options_page @ 0x48C30`).
@@ -2980,10 +3059,7 @@ fn main() {
                                             } else {
                                                 (slot + 101) as u16
                                             };
-                                            p.status_msg = match p.perform(GameAction::CancelOrder { unit_id: uid }) {
-                                                ActionOutcome::Rejected(e) => e.to_string(),
-                                                _ => "ORDER CANCELLED".to_string(),
-                                            };
+                                            p.cancel_order(uid);
                                         } else {
                                             p.status_msg = "CLICK A UNIT TO CANCEL ORDER".to_string();
                                         }
@@ -3085,8 +3161,11 @@ fn main() {
                                             x: tx as u8,
                                             y: ty as u8,
                                         };
-                                        p.perform(action);
                                         p.status_msg.clear();
+                                        match p.perform(action) {
+                                            ActionOutcome::Rejected(why) => p.tell(why),
+                                            _ => {}
+                                        }
                                     }
                                     PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn => {
                                         // An enemy's trap there goes off once the creature is made (BF-37).
@@ -3132,7 +3211,7 @@ fn main() {
                                                     .map_or("TRAP!".to_string(), |t| format!("{t:?} TRAP!"));
                                             }
                                             ActionOutcome::Rejected(why) => p.status_msg = why.to_string(),
-                                            _ if news => p.status_msg = "AN ENEMY COMES INTO SIGHT!".to_string(),
+                                            _ if news => p.tell("AN ENEMY COMES INTO SIGHT!"),
                                             _ => {}
                                         }
                                     }
@@ -3148,7 +3227,11 @@ fn main() {
                             } else {
                                 p.active_cursor = 0;
                                 p.reachable.clear();
-                                p.status_msg = "CANCELLED".to_string();
+                                p.status_msg.clear();
+                                // The original says so for these only (`0x4FFC4`).
+                                if matches!(ps.kind, PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn) {
+                                    p.tell("CANCELLED!");
+                                }
                                 window.request_redraw();
                                 return;
                             }
@@ -3159,7 +3242,8 @@ fn main() {
                                 let Some(route) =
                                     p.session.plan_move(p.active_player, slot, (tx as i16, ty as i16), alert)
                                 else {
-                                    p.status_msg = "NO MOVES LEFT THIS TURN".to_string();
+                                    p.tell(NO_MOVES);
+                                    window.request_redraw();
                                     return;
                                 };
                                 // It may be stopped on its way.
@@ -3190,7 +3274,7 @@ fn main() {
                                         p.status_msg = tname;
                                     }
                                     MoveOutcome::Moved if route.spotted => {
-                                        p.status_msg = "AN ENEMY COMES INTO SIGHT!".to_string();
+                                        p.tell("AN ENEMY COMES INTO SIGHT!");
                                     }
                                     _ => {}
                                 }
@@ -3229,7 +3313,7 @@ fn main() {
                                         p.reachable.clear();
                                     } else if p.active_cursor == 2 {
                                         // `move_check` case 11: Cancel standing order.
-                                        p.perform(GameAction::CancelOrder { unit_id: occ });
+                                        p.cancel_order(occ);
                                         p.active_cursor = 0;
                                     } else if p.active_cursor == 3 {
                                         // `move_check` case 12: Special Power.
@@ -3238,9 +3322,13 @@ fn main() {
                                     } else if let Some(order) = order_of_cursor(p.active_cursor) {
                                         // `move_check` cases 13..16.
                                         p.issue_order_for_selected(order);
-                                    } else if u.is_insane() {
-                                        p.status_msg = "THIS CHARACTER IS INSANE!".to_string();
+                                    } else if p.session.moves_per_turn_limit > 0 && p.session.moves_remaining <= 0 {
+                                        p.selected_slot = None;
                                         p.reachable.clear();
+                                        p.tell(NO_MOVES);
+                                    } else if u.is_insane() {
+                                        p.reachable.clear();
+                                        p.tell("THIS CHARACTER IS INSANE!");
                                     } else {
                                         p.reachable =
                                             reachable_tiles(&p.session.board, owner, u.char_type(), u.x(), u.y(), moves);
@@ -3850,13 +3938,7 @@ fn main() {
                                     } else {
                                         (slot + 101) as u16
                                     };
-                                    p.status_msg = match p.perform(GameAction::CancelOrder { unit_id: uid }) {
-                                        ActionOutcome::OrderCancelled(Some(ot)) => {
-                                            format!("ORDER CANCELLED: {ot:?}")
-                                        }
-                                        ActionOutcome::Rejected(e) => e.to_string(),
-                                        _ => "ORDER CANCELLED".to_string(),
-                                    };
+                                    p.cancel_order(uid);
                                     window.request_redraw();
                                 }
                             }
@@ -3911,7 +3993,8 @@ fn main() {
                                 } else if p.active_cursor != 0 {
                                     p.active_cursor = 0;
                                     window.request_redraw();
-                                } else if p.roster.take().is_some() || p.notice.take().is_some() {
+                                } else if let Some(roster) = &mut p.roster {
+                                    roster.close();
                                     window.request_redraw();
                                 } else if p.show_credits.is_some() || p.show_key_cfg || p.show_options || p.inspect_unit_id.is_some() {
                                     p.show_credits = None;
@@ -4317,7 +4400,7 @@ fn main() {
                                 let army = &p.session.board.players[roster.owner].units;
                                 let holder = p.session.board.orb_alive[roster.owner];
                                 let holder = holder.checked_sub(100 * roster.owner as u16 + 1);
-                                roster.draw(&mut f, army, holder.map(usize::from));
+                                roster.draw(&mut f, army, holder.map(usize::from), std::time::Instant::now());
                             } else if p.show_options {
                                 if let Some(og_gif) = p.atlas.as_ref().and_then(|a| a.options_gif.as_ref()) {
                                     let gw = og_gif.width as usize;
@@ -4377,6 +4460,9 @@ fn main() {
                                 if let (Some(open), Some(atlas)) = (&p.spell_picker, &p.atlas) {
                                     open.picker.draw(&mut f, atlas, std::time::Instant::now());
                                 }
+                                if p.turn_box {
+                                    f.clear(0);
+                                }
                                 shop::draw_notice(&mut f, text, false);
                             } else if p.confirm_nova {
                                 shop::draw_notice(&mut f, "DO YOU WANT YOUR FIRE ELEMENTAL TO GO NOVA?", true);
@@ -4396,7 +4482,7 @@ fn main() {
                             // Colour 0 is left clear, so that the button keeps its border.
                             font::blit_sup1(&mut f, from, to, false);
                         }
-                        if let Some(board_frame) = board_frame {
+                        if let Some(board_frame) = board_frame.filter(|_| !p.turn_box) {
                             // Fitted to the window one by one, so that what lies over the board
                             // is as sharp as ever.
                             let mut whole = Framebuffer::new(ViewMode::Strategic {
@@ -4732,6 +4818,13 @@ fn main() {
                             window.request_redraw();
                         }
                     }
+                    if p.roster.as_ref().is_some_and(|roster| roster.is_gone(now)) {
+                        p.roster = None;
+                    }
+                    if p.pressed.is_none() && p.tell_next() {
+                        scene_dirty = true;
+                        window.request_redraw();
+                    }
                     if p.let_tool_out(now) {
                         scene_dirty = true;
                         window.request_redraw();
@@ -4740,7 +4833,7 @@ fn main() {
                         scene_dirty = true;
                         window.request_redraw();
                         match p.pressed.take().map(|(button, _)| button) {
-                            Some(Button::Seen) => p.notice = None,
+                            Some(Button::Seen) => p.see_notice(),
                             Some(Button::LeaveSettings) => p.show_options = false,
                             // The page was left with a key meanwhile.
                             Some(Button::Setting(_)) if !p.show_options => {}
@@ -4760,7 +4853,7 @@ fn main() {
                                 p.change_setting(control, &mut cfg);
                                 let _ = cfg.save_to_file(&launcher_cfg());
                             }
-                            Some(Button::LeaveRoster) => p.roster = None,
+                            Some(Button::LeaveRoster) => p.roster.iter_mut().for_each(roster::Roster::close),
                             Some(button @ (Button::Yes | Button::No)) => {
                                 let yes = matches!(button, Button::Yes);
                                 if std::mem::take(&mut p.confirm_nova) {
@@ -5329,7 +5422,8 @@ mod tests {
         assert_eq!(whereabouts(&p), (10, 10));
         // Not onto one's own.
         p.order_target_picked(OrderType::MoveToTile, (20, 10));
-        assert_eq!(p.status_msg, "MUST GO TO AN UNOCCUPIED AREA!");
+        assert!(p.tell_next());
+        assert_eq!(p.notice.take().as_deref(), Some("MUST GO TO AN UNOCCUPIED AREA!"));
         p.selected_slot = Some(0);
         p.issue_order_for_selected(OrderType::MoveToTile);
         p.order_target_picked(OrderType::MoveToTile, (10, 25));
@@ -5350,7 +5444,45 @@ mod tests {
         remove_unit(&mut p.session.board, 2);
         p.session.begin_player_turn(0);
         p.announce_turn();
-        assert_eq!(p.status_msg, "YOUR TEMPLAR HAS DIED. ORDER IS CANCELLED.");
+        assert_eq!(p.to_tell.back().unwrap(), "YOUR TEMPLAR HAS DIED. ORDER IS CANCELLED.");
+    }
+
+    #[test]
+    fn nothing_is_shown_before_the_next_player_is_there() {
+        let mut p = field(&[(0, 8, (20, 10)), (1, 3, (35, 35))]);
+        p.player_human = [true, true];
+        p.issue_order_for_selected(OrderType::ChaseTemplar);
+        p.order_target_picked(OrderType::ChaseTemplar, (20, 10));
+        remove_unit(&mut p.session.board, 2);
+        p.to_tell.clear();
+        p.session.board.players[0].units[0].set_revitalization(-5);
+        p.session.board.orb_alive[0] = 1;
+        p.session.begin_player_turn(0);
+        p.announce_turn();
+        assert_eq!(p.notice.as_deref(), Some("PLAYER 1 ..."));
+        let (cfg, _) = playing();
+        p.next_fight = Some((1, 102, 35, 35));
+        assert!(!p.unsettled() && !carry_on(&mut p, &cfg, &mut None).0 && !p.tell_next());
+        p.see_notice();
+        assert!(p.unsettled() && !p.tell_next());
+        // Then it is told one by one, and of the Orb Holder only once.
+        p.next_fight = None;
+        while p.play_show(std::time::Instant::now(), &mut false).is_some() {
+            p.show.iter_mut().for_each(Show::skip);
+        }
+        let mut told = Vec::new();
+        while p.tell_next() {
+            told.extend(p.notice.take());
+        }
+        assert_eq!(told[0], "YOUR TEMPLAR HAS DIED. ORDER IS CANCELLED.");
+        assert!(told[1].starts_with("YOUR ORBKEEPER'S") && told.len() == 2);
+        p.announce_turn();
+        assert!(p.to_tell.is_empty());
+        // Against a computer there is nobody to hide from.
+        p.see_notice();
+        p.player_human = [true, false];
+        p.announce_turn();
+        assert!(p.notice.is_none() && !p.turn_box);
     }
 
     #[test]

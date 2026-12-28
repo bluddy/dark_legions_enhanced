@@ -16,7 +16,7 @@ use crate::viewport::{Framebuffer, ViewMode};
 /// The original draws these as fast as it can. We take one tick of its timer for a picture of the
 /// row that slides, and two for one of a card that grows.
 const SLIDE: Duration = Duration::from_millis(10);
-const ZOOM: Duration = Duration::from_millis(20);
+pub const ZOOM: Duration = Duration::from_millis(20);
 /// How long a button stays in after a click. The original waits for the mouse button.
 const PRESS: Duration = Duration::from_millis(120);
 /// How long each picture of the door stays (`0x41CFB`).

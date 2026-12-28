@@ -622,8 +622,15 @@ impl GameSession {
                 }
             }
             GameAction::TemplarHeal { slot, x, y } => {
+                // (`0x3CC9C`)
+                let hurt = self.board.occupancy_at(x.into(), y.into()).and_then(decode_unit_id);
+                let regains = hurt.is_some_and(|(owner, i)| self.board.players[owner].units[i].revitalization() > 0);
                 if !heal_unit_at_xy(&mut self.board, x as usize, y as usize) {
-                    return Rejected("ALREADY FULL HP");
+                    return Rejected(if regains {
+                        "THIS CHARACTER IS ALREADY FULLY HEALED."
+                    } else {
+                        "YOU CAN NOT HEAL CHARACTERS THAT DO NOT HAVE A POSITIVE LIFEFORCE REGENERATION RATE!"
+                    });
                 }
                 if let Some(u) = self.board.players[player].units.get_mut(slot as usize) {
                     u.set_hp(u.hp().saturating_sub(10));
