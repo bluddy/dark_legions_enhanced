@@ -68,6 +68,8 @@ pub enum SpecialCheck {
     MustBeOnWater,
     CannotMorphOnWater,
     AlreadyMoved,
+    /// There is no place left in it for another.
+    ArmyFull,
     NoSpecialForType,
 }
 
@@ -77,8 +79,6 @@ pub fn check_special_preconditions(
     board: &StrategicBoard,
     player_idx: usize,
     slot_idx: usize,
-    has_moved_this_turn: bool,
-    illusion_count: usize,
 ) -> SpecialCheck {
     let Some(unit) = board.players.get(player_idx).and_then(|p| p.units.get(slot_idx)) else {
         return SpecialCheck::NoSpecialForType;
@@ -120,19 +120,23 @@ pub fn check_special_preconditions(
             }
         }
         1 => {
-            if illusion_count >= MAX_ILLUSIONS_PER_PLAYER {
+            if made_by_magic(board, player_idx) >= MAX_ILLUSIONS_PER_PLAYER {
                 SpecialCheck::MaxIllusionsReached
             } else if hp < 6 {
                 SpecialCheck::InsufficientHp { min_required: 6 }
+            } else if board.find_free_unit_slot(player_idx).is_none() {
+                SpecialCheck::ArmyFull
             } else {
                 SpecialCheck::Ready
             }
         }
         2 => {
-            if illusion_count >= MAX_ILLUSIONS_PER_PLAYER {
+            if made_by_magic(board, player_idx) >= MAX_ILLUSIONS_PER_PLAYER {
                 SpecialCheck::MaxIllusionsReached
             } else if hp < 11 {
                 SpecialCheck::InsufficientHp { min_required: 11 }
+            } else if board.find_free_unit_slot(player_idx).is_none() {
+                SpecialCheck::ArmyFull
             } else {
                 SpecialCheck::Ready
             }
@@ -179,7 +183,7 @@ pub fn check_special_preconditions(
         12 | 13 => {
             if hp <= 11 {
                 SpecialCheck::InsufficientHp { min_required: 12 }
-            } else if has_moved_this_turn {
+            } else if unit.has_moved() {
                 SpecialCheck::AlreadyMoved
             } else {
                 SpecialCheck::Ready
@@ -224,9 +228,10 @@ pub fn can_spawn_at(board: &StrategicBoard, dest_x: usize, dest_y: usize, spawn_
     true
 }
 
-/// Helper to check if a `Unit` is counted toward `MAX_ILLUSIONS_PER_PLAYER`.
-pub fn is_illusion_unit(unit: &Unit) -> bool {
-    unit.is_illusion()
+/// How many illusions and conjured creatures a player has (`count_illusionists` `0x50FE0`).
+fn made_by_magic(board: &StrategicBoard, player: usize) -> usize {
+    let made = |unit: &&Unit| !unit.is_empty() && matches!(unit.state_flag_15(), 1 | 2);
+    board.players[player].units.iter().filter(made).count()
 }
 
 /// Spawns an Illusion (`conjure = false`) or Conjured unit (`conjure = true`) at `(dest_x, dest_y)`
@@ -912,29 +917,29 @@ mod tests {
         // Illusionist (1): requires HP >= 6
         let b_low = board_with_unit(1, 5, 4);
         assert_eq!(
-            check_special_preconditions(&b_low, 0, 0, false, 0),
+            check_special_preconditions(&b_low, 0, 0),
             SpecialCheck::InsufficientHp { min_required: 6 }
         );
         let b_ok = board_with_unit(1, 6, 4);
         assert_eq!(
-            check_special_preconditions(&b_ok, 0, 0, false, 0),
+            check_special_preconditions(&b_ok, 0, 0),
             SpecialCheck::Ready
         );
 
         // Water Elemental (9): must stand on water (tile 1 => class 3) and have HP > 20
         let b_land = board_with_unit(9, 25, 4);
         assert_eq!(
-            check_special_preconditions(&b_land, 0, 0, false, 0),
+            check_special_preconditions(&b_land, 0, 0),
             SpecialCheck::MustBeOnWater
         );
         let b_water_low = board_with_unit(9, 20, 1);
         assert_eq!(
-            check_special_preconditions(&b_water_low, 0, 0, false, 0),
+            check_special_preconditions(&b_water_low, 0, 0),
             SpecialCheck::InsufficientHp { min_required: 21 }
         );
         let b_water = board_with_unit(9, 21, 1);
         assert_eq!(
-            check_special_preconditions(&b_water, 0, 0, false, 0),
+            check_special_preconditions(&b_water, 0, 0),
             SpecialCheck::Ready
         );
         assert!(!check_water_teleport_moves(3));
@@ -943,14 +948,15 @@ mod tests {
         // Shapeshifter (15): cannot morph on water
         let b_ss_water = board_with_unit(15, 20, 1);
         assert_eq!(
-            check_special_preconditions(&b_ss_water, 0, 0, false, 0),
+            check_special_preconditions(&b_ss_water, 0, 0),
             SpecialCheck::CannotMorphOnWater
         );
 
         // Teleport/Fly (12): cannot use if already moved
-        let b_moved = board_with_unit(12, 20, 4);
+        let mut b_moved = board_with_unit(12, 20, 4);
+        b_moved.players[0].units[0].set_moved(true);
         assert_eq!(
-            check_special_preconditions(&b_moved, 0, 0, true, 0),
+            check_special_preconditions(&b_moved, 0, 0),
             SpecialCheck::AlreadyMoved
         );
     }
@@ -997,7 +1003,7 @@ mod tests {
     fn a_troll_with_the_orb_stays_a_troll() {
         let mut board = board_with_unit(6, 90, 4);
         board.orb_alive[0] = 1;
-        assert_eq!(check_special_preconditions(&board, 0, 0, false, 0), SpecialCheck::OrbkeeperForbidden);
+        assert_eq!(check_special_preconditions(&board, 0, 0), SpecialCheck::OrbkeeperForbidden);
         assert_eq!(execute_troll_rock_toggle(&mut board, 0, 0), None);
         assert_eq!((board.players[0].units[0].char_type(), board.players[0].units[0].hp()), (6, 90));
     }

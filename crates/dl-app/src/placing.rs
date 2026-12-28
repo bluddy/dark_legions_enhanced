@@ -14,7 +14,7 @@ use dl_sim::placement::{is_in_placement_zone, new_unit, place_trap, place_unit, 
 use crate::board_geometry::Geometry;
 use crate::font::{blit_sup1, draw_og_text, draw_og_text_in};
 use crate::keys::Action;
-use crate::picker::{self, PickerButton};
+use crate::picker::{self, Event, Picker, PickerButton};
 use crate::renderer::{og_3d_tile_at_with_mask, render_unit_stats_card, render_strategic_og_7x7, STRAT_PAL_TICK};
 use crate::setup::{chance, ArmyPurchaseState, Placed, PurchaseKind, CATALOG, CATALOG_LEN};
 use crate::shop::{answer, army_list_click, copy, draw_army_list, draw_notice, write_card, Next};
@@ -123,10 +123,10 @@ impl Notice {
 }
 
 /// A Shape Shifter waiting for its first form.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Newcomer {
     at: (usize, usize),
-    form: u8,
+    picker: Picker,
 }
 
 /// Buying on the board (the wide view's way): nothing is bought beforehand, but each thing is paid
@@ -605,7 +605,9 @@ impl PlacementState {
             PurchaseKind::Trap(trap) => place_trap(&mut self.board, p, trap, x, y),
             PurchaseKind::Unit(_) if item == SHAPE_SHIFTER => {
                 // It has to start as someone else, and is asked before the ground is looked at.
-                self.newcomer = Some(Newcomer { at: (x, y), form: 0 });
+                // It costs nothing here, whatever the bars say (`0x39A2E`).
+                let picker = Picker::open(SHAPE_SHIFTER as u8, 25, 25, Instant::now());
+                self.newcomer = picker.map(|picker| Newcomer { at: (x, y), picker });
                 // It is paid for when it is taken.
                 self.settle_purse();
                 return;
@@ -683,19 +685,26 @@ impl PlacementState {
     }
 
     fn pick_form(&mut self, button: PickerButton) {
-        let Some(newcomer) = &mut self.newcomer else { return };
-        match button {
-            PickerButton::Left => newcomer.form = (newcomer.form + 14) % 15,
-            PickerButton::Right => newcomer.form = (newcomer.form + 1) % 15,
-            PickerButton::Cancel => self.newcomer = None,
-            PickerButton::Take => {
-                let Newcomer { at: (x, y), form } = *newcomer;
+        if let Some(newcomer) = &mut self.newcomer {
+            newcomer.picker.press(button, Instant::now());
+        }
+    }
+
+    /// Goes on with the box for a Shape Shifter's form. Returns whether there is something new to draw.
+    fn tick_newcomer(&mut self, now: Instant) -> bool {
+        let Some(newcomer) = &mut self.newcomer else { return false };
+        match newcomer.picker.tick(now) {
+            Event::Nothing => return false,
+            Event::Changed | Event::TooDear => {}
+            Event::Closed(taken) => {
+                let (x, y) = newcomer.at;
                 self.newcomer = None;
+                let Some(form) = taken else { return true };
                 self.lend(SHAPE_SHIFTER);
                 if self.counts[self.active_player][SHAPE_SHIFTER] == 0 {
-                    return;
+                    return true;
                 }
-                if self.place_character(SHAPE_SHIFTER as u8, form, x, y) {
+                if self.place_character(SHAPE_SHIFTER as u8, form.who, x, y) {
                     self.counts[self.active_player][SHAPE_SHIFTER] -= 1;
                     self.settle_purse();
                     self.settle(true);
@@ -703,6 +712,7 @@ impl PlacementState {
                 self.settle_purse();
             }
         }
+        true
     }
 
     /// Takes everything back, to start again.
@@ -929,7 +939,15 @@ impl PlacementState {
 
     /// Lets a button out again. Returns whether there is something new to draw.
     pub fn tick(&mut self, now: Instant) -> bool {
-        self.press.take_if(|(_, since)| now.saturating_duration_since(*since) >= PRESS).is_some()
+        let let_out = self.press.take_if(|(_, since)| now.saturating_duration_since(*since) >= PRESS).is_some();
+        self.tick_newcomer(now) || let_out
+    }
+
+    /// How long the screen can wait for the next `tick`.
+    pub fn wait(&self, now: Instant) -> Duration {
+        let due = self.newcomer.as_ref().and_then(|newcomer| newcomer.picker.due(now));
+        let usual = Duration::from_millis(60);
+        due.map_or(usual, |due| due.saturating_duration_since(now).min(usual))
     }
 
     /// The rows that mark how far units and traps may go, for both players (`0x3CC10`).
@@ -1032,9 +1050,9 @@ impl PlacementState {
         }
         self.draw_money(fb);
         self.draw_army_sign(fb);
-        if let (Some(newcomer), Some(atlas)) = (self.newcomer, &self.atlas) {
+        if let (Some(newcomer), Some(atlas)) = (&self.newcomer, &self.atlas) {
             // It costs nothing here, whatever the bars say (`0x39A2E`).
-            picker::draw(fb, atlas, newcomer.form.into(), 0, 25, 25);
+            newcomer.picker.draw(fb, atlas, Instant::now());
         }
         if let Some(notice) = self.notice {
             draw_notice(fb, notice.text(), notice.has_choice());
@@ -1528,10 +1546,14 @@ mod tests {
         pick(&mut state, 15);
         let at = free(&state, None);
         state.place_at(at.0, at.1);
+        state.newcomer.as_mut().unwrap().picker.skip_opening();
         click(&mut state, (175, 78));
         picture(&state, "form");
-        assert_eq!(state.newcomer.unwrap().form, 1);
+        assert_eq!(state.newcomer.as_ref().unwrap().picker.who(), 1);
         click(&mut state, (95, 135));
+        let later = Instant::now() + Duration::from_secs(1);
+        assert!(state.tick(later) && state.tick(later + Duration::from_secs(1)));
+        assert!(state.newcomer.is_none());
         assert_eq!(state.board.players[0].units[state.unit_at(at.0, at.1).unwrap().1].char_type(), 1);
         assert_eq!(state.counts[0][15], 0);
     }

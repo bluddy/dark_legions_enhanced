@@ -141,11 +141,13 @@ pub fn copy(fb: &mut Framebuffer, gif: &GifImage, from: [i32; 4], to: (i32, i32)
 }
 
 /// Lays a whole screen over another, in some percent of its size (`0x146F8`).
-fn overlay(fb: &mut Framebuffer, screen: &Framebuffer, percent: i32, at: (i32, i32)) {
+pub fn overlay(fb: &mut Framebuffer, screen: &Framebuffer, percent: i32, at: (i32, i32), clear: Option<u32>) {
     for y in 0..screen.height as i32 * percent / 100 {
         for x in 0..screen.width as i32 * percent / 100 {
             let from = (y * 100 / percent) as usize * screen.width + (x * 100 / percent) as usize;
-            fb.put_pixel((at.0 + x) as usize, (at.1 + y) as usize, screen.pixels[from]);
+            if Some(screen.pixels[from]) != clear {
+                fb.put_pixel((at.0 + x) as usize, (at.1 + y) as usize, screen.pixels[from]);
+            }
         }
     }
 }
@@ -675,7 +677,7 @@ impl ArmyPurchaseState {
             let step = steps(card.since, now, ZOOM).min(10) as i32;
             let (size, from) = if card.closes { (90 - 10 * step, step + 1) } else { (10 * step, 10 - step) };
             if size > 0 {
-                overlay(fb, &screen, size, (x * from, y * from));
+                overlay(fb, &screen, size, (x * from, y * from), None);
             }
         }
     }

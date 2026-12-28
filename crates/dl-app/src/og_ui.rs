@@ -413,39 +413,20 @@ pub fn draw_mana_hp_bars(fb: &mut Framebuffer, mana: i32, hp: i32, max_val: i32)
     }
 }
 
-/// What the box says when the creature picked costs too much (`0x4B510`).
-pub fn not_enough_mana_message(char_type: u8) -> Option<&'static str> {
-    match char_type {
-        1 => Some("YOUR ILLUSIONIST DOES NOT HAVE ENOUGH LIFEFORCE TO CREATE THIS ILLUSION."),
-        2 => Some("YOUR CONJURER DOES NOT HAVE ENOUGH LIFEFORCE TO CONJURE THIS CREATURE."),
-        15 => Some("YOUR SHAPE SHIFTER DOES NOT HAVE ENOUGH LIFEFORCE TO TRANSFORM INTO THIS CREATURE."),
-        _ => None,
-    }
-}
-
-/// Why a special power cannot be had, in the words of the original (`0x35B30`, `0x35D5C`).
-pub fn special_refusal(why: SpecialCheck, char_type: u8, hp: u8) -> Option<String> {
-    let text = match why {
-        SpecialCheck::Ready | SpecialCheck::IsFrozen | SpecialCheck::NoSpecialForType => return None,
+/// What the original says when a character with that much life cannot use its power on the board
+/// (`0x35B30`, `0x35D5C` and what it calls). It says nothing about some: a frozen one, or no power.
+pub fn special_refusal(check: SpecialCheck, char_type: u8, hp: u8) -> Option<String> {
+    let text = match check {
         SpecialCheck::IsZombie => "ZOMBIE CHARACTERS CAN NOT PERFORM SPECIALS.",
         SpecialCheck::IsInsane => "INSANE CHARACTERS CAN NOT PERFORM SPECIALS.",
         SpecialCheck::IsIllusion => "ILLUSIONS CAN NOT PERFORM SPECIALS.",
-        SpecialCheck::MaxIllusionsReached => "YOU ARE AT THE MAXIMUM NUMBER OF ILLUSIONS AND CONJURED CREATURES (50).",
-        SpecialCheck::OrbkeeperForbidden => "YOUR TROLL CAN NOT MORPH INTO A ROCK BECAUSE IT IS THE ORB HOLDER.",
-        SpecialCheck::MustBeOnWater => "THE WATER ELEMENTAL MUST BE ON WATER TO USE THE SPECIAL.",
-        SpecialCheck::CannotMorphOnWater => "SHAPESHIFTERS CAN NOT CHANGE THEIR FORM OVER WATER!",
-        SpecialCheck::AlreadyMoved => "YOU HAVE ALREADY MOVED THIS CHARACTER.",
         SpecialCheck::InsufficientHp { .. } => match char_type {
             0 => "YOUR WIZARD DOES NOT HAVE ENOUGH LIFEFORCE TO CREATE AN ICEBALL!",
             1 => {
-                return Some(format!(
-                    "YOU NEED A MINIMUM OF  6 HP TO CREATE AN ILLUSION. YOU CURRENTLY HAVE {hp}."
-                ));
+                return Some(format!("YOU NEED A MINIMUM OF  6 HP TO CREATE AN ILLUSION. YOU CURRENTLY HAVE {hp}."));
             }
             2 => {
-                return Some(format!(
-                    "YOU NEED A MINIMUM OF 11 HP TO CONJURE A CREATURE. YOU CURRENTLY HAVE {hp}."
-                ));
+                return Some(format!("YOU NEED A MINIMUM OF 11 HP TO CONJURE A CREATURE. YOU CURRENTLY HAVE {hp}."));
             }
             6 => "YOUR TROLL DOES NOT HAVE ENOUGH LIFEFORCE TO MORPH INTO A ROCK.",
             8 => "YOUR TEMPLAR DOES NOT HAVE ENOUGH LIFEFORCE TO PERFORM A HEALING.",
@@ -454,8 +435,26 @@ pub fn special_refusal(why: SpecialCheck, char_type: u8, hp: u8) -> Option<Strin
             14 => "YOU DON'T HAVE ENOUGH LIFEFORCE!",
             _ => "YOU DO NOT HAVE ENOUGH LIFEFORCE TO PERFORM A SPECIAL.",
         },
+        SpecialCheck::MaxIllusionsReached => {
+            "YOU ARE AT THE MAXIMUM NUMBER OF ILLUSIONS AND CONJURED CREATURES (50)."
+        }
+        SpecialCheck::ArmyFull => "YOUR ARMY IS AT IT'S MAXIMUM SIZE.",
+        SpecialCheck::OrbkeeperForbidden => "YOUR TROLL CAN NOT MORPH INTO A ROCK BECAUSE IT IS THE ORB HOLDER.",
+        SpecialCheck::MustBeOnWater => "THE WATER ELEMENTAL MUST BE ON WATER TO USE THE SPECIAL.",
+        SpecialCheck::CannotMorphOnWater => "SHAPESHIFTERS CAN NOT CHANGE THEIR FORM OVER WATER!",
+        SpecialCheck::AlreadyMoved => "YOU HAVE ALREADY MOVED THIS CHARACTER.",
+        SpecialCheck::IsFrozen | SpecialCheck::NoSpecialForType | SpecialCheck::Ready => return None,
     };
     Some(text.to_string())
+}
+
+/// What the original says when a creature costs more life than the caster has (`0x4B508`).
+pub fn too_dear_message(char_type: u8) -> &'static str {
+    match char_type {
+        1 => "YOUR ILLUSIONIST DOES NOT HAVE ENOUGH LIFEFORCE TO CREATE THIS ILLUSION.",
+        2 => "YOUR CONJURER DOES NOT HAVE ENOUGH LIFEFORCE TO CONJURE THIS CREATURE.",
+        _ => "YOUR SHAPE SHIFTER DOES NOT HAVE ENOUGH LIFEFORCE TO TRANSFORM INTO THIS CREATURE.",
+    }
 }
 
 /// Draws pressed/unpressed action or menu button (`ui_draw_action_button` `0x4B560` / `ui_draw_menu_button` `0x49228`).

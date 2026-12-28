@@ -74,12 +74,12 @@ use dl_sim::orders::{OrderQueue, OrderType};
 use dl_sim::specials::{
     check_special_preconditions,
     find_adjacent_target_tiles_3x3, teleport_targets,
-    find_ranged_targets_ring_3_to_6, picker_tables_for_char, SpecialCheck,
+    find_ranged_targets_ring_3_to_6, SpecialCheck,
 };
 use dl_sim::traps::{TrapDecryptPuzzle, TrapType};
 use font::draw_text;
 use jukebox::Jukebox;
-use picker::PickerButton;
+use picker::{Picker, PickerButton};
 use placing::PlacementState;
 use shop::Next;
 use launcher::{hit_test_launcher, render_launcher, LauncherAction};
@@ -194,15 +194,15 @@ const BATTLE_FRAME: std::time::Duration = std::time::Duration::from_millis(60);
 struct PendingSpecial {
     kind: PendingSpecialKind,
     caster_slot: usize,
-    spawn_char_type: u8,
-    hp_cost: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The box in which one picks a creature, while it is up.
 struct SpellPickerState {
     caster_type: u8,
     caster_slot: usize,
-    selected_idx: usize,
+    /// Where the creature shall appear. A Shape Shifter becomes it itself.
+    at: Option<(i16, i16)>,
+    picker: Picker,
 }
 
 struct PlayingState {
@@ -409,7 +409,10 @@ impl PlayingState {
     /// When something held or pressed next needs doing.
     fn button_due(&self) -> Option<std::time::Instant> {
         let pressed = self.pressed.map(|(_, at)| at + Button::HELD);
-        pressed.or_else(|| self.roster.as_ref().and_then(roster::Roster::due))
+        // Under a notice the box waits.
+        let open = self.spell_picker.as_ref().filter(|_| self.notice.is_none());
+        let picker = open.and_then(|open| open.picker.due(std::time::Instant::now()));
+        pressed.or(picker).or_else(|| self.roster.as_ref().and_then(roster::Roster::due))
     }
 
     fn load(cfg: &LauncherConfig, audio: Option<AudioEngine>) -> Result<Self, String> {
@@ -843,56 +846,50 @@ impl PlayingState {
         };
     }
 
-    /// Presses a button of the box in which one picks a creature (`0x4AF00`).
-    fn use_picker(&mut self, button: PickerButton) {
-        let Some(mut open) = self.spell_picker.take() else { return };
-        let Some((allowed, costs)) = picker_tables_for_char(open.caster_type) else { return };
-        let step = match button {
-            PickerButton::Left => 15,
-            PickerButton::Right => 1,
-            PickerButton::Cancel => {
-                self.status_msg.clear();
-                return;
-            }
-            PickerButton::Take => return self.take_from_picker(&open, costs[open.selected_idx]),
-        };
-        let next = (1..=16).map(|n| (open.selected_idx + n * step) % 16).find(|&i| allowed[i]);
-        open.selected_idx = next.unwrap_or(open.selected_idx);
-        self.spell_picker = Some(open);
+    fn open_picker(&mut self, caster_slot: usize, at: Option<(i16, i16)>) {
+        let units = &self.session.board.players[self.active_player].units;
+        let Some(unit) = units.get(caster_slot) else { return };
+        let caster_type = unit.true_type();
+        let picker = Picker::open(caster_type, unit.hp(), unit.max_hp(), std::time::Instant::now());
+        self.spell_picker = picker.map(|picker| SpellPickerState { caster_type, caster_slot, at, picker });
     }
 
-    fn take_from_picker(&mut self, open: &SpellPickerState, cost: u8) {
-        let form = open.selected_idx;
-        let units = &self.session.board.players[self.active_player].units;
-        let Some((x, y, hp)) = units.get(open.caster_slot).map(|u| (u.x().into(), u.y().into(), u.hp())) else {
-            return;
-        };
-        if open.caster_type == 15 {
-            self.perform(GameAction::Morph { slot: open.caster_slot as u8, form: form as u8 });
+    /// Goes on with the box in which one picks a creature. Says whether the screen changed.
+    fn tick_picker(&mut self, now: std::time::Instant) -> bool {
+        if self.notice.is_some() {
+            return false;
+        }
+        let Some(open) = &mut self.spell_picker else { return false };
+        match open.picker.tick(now) {
+            picker::Event::Nothing => return false,
+            picker::Event::Changed => {}
+            picker::Event::TooDear => self.notice = Some(og_ui::too_dear_message(open.caster_type).to_string()),
+            picker::Event::Closed(taken) => {
+                let open = self.spell_picker.take();
+                if let (Some(open), Some(taken)) = (open, taken) {
+                    self.call_creature(&open, taken);
+                }
+            }
+        }
+        true
+    }
+
+    /// Makes what was picked: another form, an illusion or a conjured creature (`0x4FC74`, `0x4FFC4`).
+    fn call_creature(&mut self, open: &SpellPickerState, picker::Taken { who, cost }: picker::Taken) {
+        let slot = open.caster_slot as u8;
+        let Some((x, y)) = open.at else {
+            self.perform(GameAction::Morph { slot, form: who });
             self.status_msg.clear();
             return;
-        }
-        if hp <= cost {
-            // The box stays open for something cheaper.
-            self.notice = og_ui::not_enough_mana_message(open.caster_type).map(str::to_string);
-            self.spell_picker = Some(SpellPickerState { ..*open });
+        };
+        let ground = self.session.board.terrain_at(x as usize, y as usize).unwrap_or(0);
+        if dl_sim::movement::terrain_class(ground) == 3 && who != 9 {
+            self.notice = Some("ONLY WATER ELEMENTALS CAN APPEAR ON WATER!".to_string());
             return;
         }
-        let targets = find_adjacent_target_tiles_3x3(&self.session.board, x, y, self.active_player, true);
-        if targets.is_empty() {
-            self.status_msg = "NO FREE ADJACENT TILE".to_string();
-            return;
-        }
-        self.reachable = targets;
-        self.pending_special = Some(PendingSpecial {
-            kind: match open.caster_type {
-                2 => PendingSpecialKind::ConjureSpawn,
-                _ => PendingSpecialKind::IllusionSpawn,
-            },
-            caster_slot: open.caster_slot,
-            spawn_char_type: form as u8,
-            hp_cost: cost,
-        });
+        let conjure = open.caster_type == 2;
+        let action = GameAction::Summon { slot, form: who, x: x as u8, y: y as u8, cost, conjure };
+        self.perform(action);
         self.status_msg.clear();
     }
 
@@ -1166,25 +1163,25 @@ impl PlayingState {
             return;
         };
         let ct = u.true_type();
-        let moved = u.has_moved();
-        let chk = check_special_preconditions(&self.session.board, self.active_player, slot, moved, 0);
+        let chk = check_special_preconditions(&self.session.board, self.active_player, slot);
         if chk != SpecialCheck::Ready {
             self.notice = og_ui::special_refusal(chk, ct, u.hp());
             return;
         }
         let (ux, uy) = (u.x() as usize, u.y() as usize);
         match ct {
-            1 | 2 | 15 => {
-                // `ui_run_special_or_spell_picker @ 0x4AF00`: open `CON_SPEC.GIF` creature picker.
-                if let Some((allowed, _)) = picker_tables_for_char(ct) {
-                    if let Some(first) = allowed.iter().position(|&ok| ok) {
-                        self.spell_picker = Some(SpellPickerState {
-                            caster_type: ct,
-                            caster_slot: slot,
-                            selected_idx: first,
-                        });
-                        self.status_msg.clear();
-                    }
+            15 => self.open_picker(slot, None),
+            1 | 2 => {
+                // First where, then what (`0x4FFC4`).
+                let targets =
+                    find_adjacent_target_tiles_3x3(&self.session.board, ux as i32, uy as i32, self.active_player, true);
+                if targets.is_empty() {
+                    self.status_msg = "NO FREE ADJACENT TILE".to_string();
+                } else {
+                    self.reachable = targets;
+                    let kind = if ct == 2 { PendingSpecialKind::ConjureSpawn } else { PendingSpecialKind::IllusionSpawn };
+                    self.pending_special = Some(PendingSpecial { kind, caster_slot: slot });
+                    self.status_msg.clear();
                 }
             }
             8 => {
@@ -1203,8 +1200,6 @@ impl PlayingState {
                     self.pending_special = Some(PendingSpecial {
                         kind: PendingSpecialKind::TemplarHeal,
                         caster_slot: slot,
-                        spawn_char_type: 0,
-                        hp_cost: 10,
                     });
                     self.status_msg.clear();
                 }
@@ -1226,8 +1221,6 @@ impl PlayingState {
                     self.pending_special = Some(PendingSpecial {
                         kind: PendingSpecialKind::ThiefDisarm,
                         caster_slot: slot,
-                        spawn_char_type: 0,
-                        hp_cost: 10,
                     });
                     self.status_msg.clear();
                 }
@@ -1248,8 +1241,6 @@ impl PlayingState {
                     self.pending_special = Some(PendingSpecial {
                         kind: PendingSpecialKind::WizardFreeze,
                         caster_slot: slot,
-                        spawn_char_type: 0,
-                        hp_cost: 10,
                     });
                     self.status_msg.clear();
                 }
@@ -1272,7 +1263,7 @@ impl PlayingState {
                     .copied()
                     .unwrap_or(0);
                 if !dl_sim::specials::check_water_teleport_moves(moves_left) {
-                    self.notice = og_ui::special_refusal(SpecialCheck::AlreadyMoved, ct, u.hp());
+                    self.notice = Some("YOU HAVE ALREADY MOVED THIS CHARACTER.".to_string());
                 } else {
                     let targets = teleport_targets(&self.session.board, self.active_player, slot);
                     if targets.is_empty() {
@@ -1282,8 +1273,6 @@ impl PlayingState {
                         self.pending_special = Some(PendingSpecial {
                             kind: PendingSpecialKind::WaterTeleport,
                             caster_slot: slot,
-                            spawn_char_type: 0,
-                            hp_cost: 0,
                         });
                         self.status_msg.clear();
                     }
@@ -1299,8 +1288,6 @@ impl PlayingState {
                     self.pending_special = Some(PendingSpecial {
                         kind: PendingSpecialKind::FlyTeleport,
                         caster_slot: slot,
-                        spawn_char_type: 0,
-                        hp_cost: 0,
                     });
                     self.status_msg.clear();
                 }
@@ -2851,7 +2838,7 @@ fn main() {
                         window.request_redraw();
                         return;
                     }
-                    if p.spell_picker.is_some() {
+                    if let Some(open) = &mut p.spell_picker {
                         let size = window.inner_size();
                         let (x, y) = if p.og_strategic_res || p.overhead_view {
                             window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height)
@@ -2859,7 +2846,7 @@ fn main() {
                             (cursor_pos.0 as i32, cursor_pos.1 as i32)
                         };
                         if let Some(button) = picker::button_at(x, y) {
-                            p.use_picker(button);
+                            open.picker.press(button, std::time::Instant::now());
                             window.request_redraw();
                         }
                         return;
@@ -3091,17 +3078,11 @@ fn main() {
                                         p.status_msg.clear();
                                     }
                                     PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn => {
-                                        let is_conj = ps.kind == PendingSpecialKind::ConjureSpawn;
-                                        let action = GameAction::Summon {
-                                            slot: ps.caster_slot as u8,
-                                            form: ps.spawn_char_type,
-                                            x: tx as u8,
-                                            y: ty as u8,
-                                            cost: ps.hp_cost,
-                                            conjure: is_conj,
-                                        };
-                                        p.perform(action);
+                                        // Where an enemy's trap lies, nothing comes of it (`0x4FFC4`).
                                         p.status_msg.clear();
+                                        if p.session.board.trap_at(ux, uy).unwrap_or(0) == 0 {
+                                            p.open_picker(ps.caster_slot, Some((tx as i16, ty as i16)));
+                                        }
                                     }
                                     PendingSpecialKind::ThiefDisarm => {
                                         p.perform(GameAction::DisarmAttempt { slot: ps.caster_slot as u8 });
@@ -3672,7 +3653,7 @@ fn main() {
                                 return;
                             }
                             // What is open decides what a key means.
-                            let groups: &[Group] = if p.spell_picker.is_some() {
+                            let groups: &[Group] = if p.notice.is_some() || p.spell_picker.is_some() {
                                 &[Group::Menu]
                             } else if p.trap_puzzle.is_some() {
                                 &[Group::TrapLock, Group::Menu]
@@ -3715,9 +3696,16 @@ fn main() {
                             {
                                 return;
                             }
-                            if p.spell_picker.is_some() {
+                            if p.notice.is_some() {
+                                if matches!(action, Some(Action::Confirm | Action::Back)) && p.pressed.is_none() {
+                                    p.press_button(Button::Seen);
+                                }
+                                window.request_redraw();
+                                return;
+                            }
+                            if let Some(open) = &mut p.spell_picker {
                                 if let Some(button) = action.and_then(PickerButton::from_key) {
-                                    p.use_picker(button);
+                                    open.picker.press(button, std::time::Instant::now());
                                 }
                                 window.request_redraw();
                                 return;
@@ -4369,6 +4357,10 @@ fn main() {
                                     true,
                                 );
                             } else if let Some(text) = &p.notice {
+                                // It can be about the box in which one picks a creature.
+                                if let (Some(open), Some(atlas)) = (&p.spell_picker, &p.atlas) {
+                                    open.picker.draw(&mut f, atlas, std::time::Instant::now());
+                                }
                                 shop::draw_notice(&mut f, text, false);
                             } else if p.confirm_nova {
                                 shop::draw_notice(&mut f, "DO YOU WANT YOUR FIRE ELEMENTAL TO GO NOVA?", true);
@@ -4378,13 +4370,8 @@ fn main() {
                                 shop::draw_notice(&mut f, "DO YOU WANT TO RETURN TO THE MAIN MENU?", true);
                             } else if p.confirm_menu {
                                 shop::draw_game_menu(&mut f);
-                            } else if let Some(sp) = &p.spell_picker {
-                                let caster = p.session.board.players[p.active_player].units.get(sp.caster_slot);
-                                let cost = picker_tables_for_char(sp.caster_type).map_or(0, |(_, c)| c[sp.selected_idx]);
-                                if let (Some(atlas), Some(caster)) = (&p.atlas, caster) {
-                                    let (has, most) = (caster.hp().into(), caster.max_hp().into());
-                                    picker::draw(&mut f, atlas, sp.selected_idx, cost.into(), has, most);
-                                }
+                            } else if let (Some(open), Some(atlas)) = (&p.spell_picker, &p.atlas) {
+                                open.picker.draw(&mut f, atlas, std::time::Instant::now());
                             } else if let (Some((.., puzzle)), Some(atlas)) = (&p.trap_puzzle, &p.atlas) {
                                 crate::renderer::render_trap_lock(&mut f, atlas, puzzle, p.lock_held);
                             }
@@ -4674,7 +4661,7 @@ fn main() {
                         window.request_redraw();
                     }
                     elwt.set_control_flow(ControlFlow::WaitUntil(
-                        now + std::time::Duration::from_millis(60),
+                        now + pl.wait(now),
                     ));
                 }
                 AppState::Playing(p) => {
@@ -4763,6 +4750,10 @@ fn main() {
                             }
                             None => {}
                         }
+                    }
+                    if p.tick_picker(now) {
+                        scene_dirty = true;
+                        window.request_redraw();
                     }
                     if p.age_message(std::time::Instant::now()) {
                         scene_dirty = true;
@@ -5300,5 +5291,62 @@ mod tests {
             assert_eq!(p.next_fight, Some((1, 101, 11, 10)));
             assert_eq!(whereabouts(&p), (10, 10));
         }
+    }
+
+    #[test]
+    fn a_creature_is_called_to_a_tile_picked_first() {
+        let mut p = field(&[(0, 8, (20, 10)), (0, 2, (15, 15)), (1, 3, (35, 35))]);
+        p.selected_slot = Some(2);
+        let life = p.session.board.players[0].units[2].hp();
+        p.cast_selected_special();
+        assert!(p.pending_special.is_some() && p.spell_picker.is_none());
+        assert!(p.reachable.contains(&(15, 16)));
+        p.open_picker(2, Some((15, 16)));
+        let mut now = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        // The first on offer, a Phantom, for 12.
+        p.spell_picker.as_mut().unwrap().picker.press(PickerButton::Take, now);
+        for _ in 0..2 {
+            now += std::time::Duration::from_secs(1);
+            assert!(p.tick_picker(now));
+        }
+        assert!(p.spell_picker.is_none());
+        let board = &p.session.board;
+        assert_eq!(board.players[0].units[2].hp(), life - 12);
+        assert_eq!(board.occupancy_at(15, 16), Some(4));
+        assert_eq!(board.players[0].units[3].char_type(), 5);
+        // Nobody but a Water Elemental comes out on water, and nothing is paid.
+        p.session.board.terrain[15 * 100 + 14] = (0..=255).find(|&t| dl_sim::movement::terrain_class(t) == 3).unwrap();
+        p.open_picker(2, Some((15, 14)));
+        let open = p.spell_picker.take().unwrap();
+        p.call_creature(&open, picker::Taken { who: 5, cost: 12 });
+        assert!(p.notice.take().is_some_and(|text| text.starts_with("ONLY WATER")));
+        assert_eq!(p.session.board.players[0].units[2].hp(), life - 12);
+    }
+
+    #[test]
+    fn a_fire_elemental_asks_before_it_bursts() {
+        let mut p = field(&[(0, 10, (15, 15)), (0, 8, (20, 10)), (1, 3, (35, 35))]);
+        p.session.board.orb_alive = [3, 101];
+        p.selected_slot = Some(1);
+        p.cast_selected_special();
+        assert!(p.confirm_nova);
+        assert!(!p.session.board.players[0].units[1].is_empty());
+        p.go_nova();
+        assert!(p.session.board.players[0].units[1].is_empty());
+    }
+
+    #[test]
+    fn why_a_power_cannot_be_used() {
+        let mut p = field(&[(0, 13, (15, 15)), (0, 8, (20, 10)), (1, 3, (35, 35))]);
+        p.selected_slot = Some(1);
+        p.session.board.players[0].units[1].set_moved(true);
+        p.cast_selected_special();
+        assert_eq!(p.notice.take().as_deref(), Some("YOU HAVE ALREADY MOVED THIS CHARACTER."));
+        p.session.board.players[0].units[1].set_moved(false);
+        p.cast_selected_special();
+        assert!(p.notice.is_none() && p.pending_special.take().is_some());
+        p.session.board.players[0].units[1].set_hp(11);
+        p.cast_selected_special();
+        assert_eq!(p.notice.as_deref(), Some("YOU DO NOT HAVE ENOUGH LIFEFORCE TO PERFORM A SPECIAL."));
     }
 }
