@@ -40,3 +40,5 @@ comments use (`BF-n`).
 | 34 | Battles | Fast shots could jump over a foe, mostly on diagonals. |
 | 35 | Battles | Only six of each terrain's ten arenas were ever used. |
 | 36 | Music | One of the four board pieces was never played; another played twice in its place. |
+| 37 | Conjurer, Illusionist | Calling a creature onto an enemy's trap did nothing, which gave the trap away. Now it goes off under the creature. |
+| 38 | Computer | It never called a creature onto a trap, not even one it could not know of. |

@@ -56,6 +56,8 @@ These are not switches.
 - **Placing:** large pictures of everything; click a character to see its rings, and add or
   take them off; a looking glass to examine your characters; your traps always show.
 - The **looking glass stays in hand** on the board until you put it down.
+- **A status line** for what happens often, such as an enemy coming into sight or an order being
+  confirmed. The original stops for a box each time (DD-15).
 - **Coloured names** in the army list: Orb keeper cyan, illusion violet, conjured green,
   wearing a ring white (DD-11).
 - **Network play** over TCP instead of modem or serial cable, with rollback in battles
