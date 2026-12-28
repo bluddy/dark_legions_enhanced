@@ -414,6 +414,11 @@ impl GameSession {
                         GameAction::IssueOrder { unit_id, .. },
                     ) => dl_sim::movement::position(&self.board, defender_unit_id)
                         .map(|at| (unit_id, defender_unit_id, at)),
+                    (ActionOutcome::Summoned { trap: Some(_), .. }, GameAction::Summon { x, y, .. }) => {
+                        // It knows of this one now, as of one stepped on.
+                        self.board.traps[usize::from(x) * BOARD_DIM + usize::from(y)] |= 0x40;
+                        None
+                    }
                     _ => None,
                 },
             };

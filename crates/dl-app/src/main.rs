@@ -5326,6 +5326,25 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_can_call_a_creature_into_a_trap() {
+        let mut p = field(&[(0, 8, (30, 30)), (1, 2, (10, 14)), (1, 8, (35, 35))]);
+        p.session.board.orb_alive = [2, 102];
+        let around: Vec<usize> = (9..=11).flat_map(|x| (13..=15).map(move |y| x * 100 + y)).collect();
+        around.iter().filter(|&&tile| tile != 1014).for_each(|&tile| p.session.board.traps[tile] = 17);
+        p.session.begin_player_turn(1);
+        p.session.run_computer_moves(1);
+        let events = p.session.events.as_ref().unwrap();
+        let called = events.iter().position(|event| matches!(event.what, session::Happening::Action(GameAction::Summon { .. })));
+        let called = called.expect("a creature is called");
+        let session::Happening::Action(GameAction::Summon { x, y, .. }) = events[called].what else { unreachable!() };
+        assert!(matches!(events[called + 1].what, session::Happening::Trap { slot: 2, .. }));
+        // The Void takes it, the caster has paid, and the trap is known from then on.
+        let after = &events[called + 1].after;
+        assert!(after.players[1].units[2].is_empty() && after.players[1].units[0].hp() <= 30 - 10);
+        assert_ne!(p.session.board.traps[usize::from(x) * 100 + usize::from(y)] & 0x40, 0);
+    }
+
+    #[test]
     fn a_fire_elemental_asks_before_it_bursts() {
         let mut p = field(&[(0, 10, (15, 15)), (0, 8, (20, 10)), (1, 3, (35, 35))]);
         p.session.board.orb_alive = [3, 101];

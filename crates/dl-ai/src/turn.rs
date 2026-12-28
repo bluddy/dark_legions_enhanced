@@ -550,7 +550,13 @@ impl Computer {
     /// Goes on with the turn up to the next deed. `None` when the turn, or the game, is over.
     pub fn play(&mut self, t: &mut Table) -> Option<Deed> {
         if let Some((creator, tile)) = self.summoned.take() {
-            let made = t.board.occupancy_at(tile.0 as usize, tile.1 as usize).unwrap_or(0);
+            let mut made = t.board.occupancy_at(tile.0 as usize, tile.1 as usize).unwrap_or(0);
+            if made == 0 {
+                // A trap has killed it, or sent it elsewhere.
+                let units = t.board.players[t.player].units.iter().enumerate();
+                let conjured = units.filter(|(_, u)| !u.is_empty() && u.state_flag_15() == 2).map(|(slot, _)| t.id(slot));
+                made = conjured.into_iter().find(|&id| !self.conjured.iter().any(|&(_, known)| known == id)).unwrap_or(0);
+            }
             if made != 0 {
                 self.conjured.push((creator, made));
             }
@@ -1256,11 +1262,14 @@ impl Computer {
 
     // Powers.
 
-    /// A free tile next to a unit: the one closest to `towards`, or any (`0x2AE70`).
+    /// A free tile next to a unit: the one closest to `towards`, or any (`0x2AE70`). The original
+    /// keeps off every trap; ours only off its own and those it knows of (BF-38).
     fn room_beside(&mut self, t: &Table, (cx, cy): Tile, towards: Option<Tile>) -> Option<Tile> {
         let mut found: Option<Tile> = None;
         for tile in (cx - 1..=cx + 1).flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y))) {
-            if !in_playable_bounds(t.board, tile.0, tile.1) || !t.free_ground(tile) || t.board.traps[at(tile)] != 0 {
+            let trap = t.board.traps[at(tile)];
+            let avoided = trap != 0 && (usize::from(trap & 0x20 != 0) == t.player || trap & 0x40 != 0);
+            if !in_playable_bounds(t.board, tile.0, tile.1) || !t.free_ground(tile) || avoided {
                 continue;
             }
             let better = match (found, towards) {
@@ -1579,6 +1588,23 @@ mod tests {
         // Not one's Orb Holder.
         f.board.orb_alive[1] = 103;
         assert_eq!(f.with(|c, t| c.use_power(t, 2, 10)), None);
+    }
+
+    #[test]
+    fn creatures_are_called_onto_traps_it_does_not_know_of() {
+        let mut f = field(&[(2, 10, 10)], &[(3, 10, 14)]);
+        let mut called_to = |trap: u8| {
+            f.board.traps[at((10, 11))] = trap;
+            match f.with(|c, t| c.use_power(t, 0, 2)) {
+                Some(Deed::Action(GameAction::Summon { x, y, .. })) => (x, y),
+                deed => panic!("{deed:?}"),
+            }
+        };
+        // The computer is the second player, whose traps have this bit.
+        let (hidden, own) = (17, 17 | 0x20);
+        assert_eq!(called_to(hidden), (10, 11));
+        assert_ne!(called_to(hidden | 0x40), (10, 11));
+        assert_ne!(called_to(own), (10, 11));
     }
 
     #[test]
