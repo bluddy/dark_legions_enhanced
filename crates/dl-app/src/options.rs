@@ -76,24 +76,28 @@ fn animation_label(on: bool, speed: u32) -> &'static str {
 }
 
 /// Writes the names on the buttons, as they stand, and puts the knobs on the sliders
-/// (`0x494CC`). There is no joystick support, so the players are on the keyboard.
-pub fn draw(fb: &mut Framebuffer, options: &BoardOptions, speed: u32) {
+/// (`0x494CC`). There is no joystick support, so the players are on the keyboard. `pressed` is
+/// shown going in (`0x49228`, `0x49318`).
+pub fn draw(fb: &mut Framebuffer, options: &BoardOptions, speed: u32, pressed: Option<Control>) {
     let either = |on: bool, yes: &'static str, no: &'static str| if on { yes } else { no };
     let labels = [
-        ("SAVE", 26, 25),
-        ("LOAD", 26, 50),
-        ("KEYS", 26, 75),
-        ("CALIBRATE", 192, 25),
-        ("KEYBOARD 1", 192, 50),
-        ("KEYBOARD 2", 192, 75),
-        (animation_label(options.animation, speed), 26, 100),
-        ("MUSIC VOLUME", 26, 146),
-        ("SOUND VOLUME", 192, 146),
-        (either(options.grid, "GRID ON", "GRID OFF"), 26, 125),
-        (either(options.squares, "SQUARES ON", "SQUARES OFF"), 192, 100),
-        (either(options.alert, "ALERT ON", "ALERT OFF"), 192, 125),
+        (Control::Save, "SAVE", 26, 25),
+        (Control::Load, "LOAD", 26, 50),
+        (Control::Keys, "KEYS", 26, 75),
+        (Control::Calibrate, "CALIBRATE", 192, 25),
+        (Control::FirstControl, "KEYBOARD 1", 192, 50),
+        (Control::SecondControl, "KEYBOARD 2", 192, 75),
+        (Control::Animation, animation_label(options.animation, speed), 26, 100),
+        (Control::Music, "MUSIC VOLUME", 26, 146),
+        (Control::Sound, "SOUND VOLUME", 192, 146),
+        (Control::Grid, either(options.grid, "GRID ON", "GRID OFF"), 26, 125),
+        (Control::Squares, either(options.squares, "SQUARES ON", "SQUARES OFF"), 192, 100),
+        (Control::Alert, either(options.alert, "ALERT ON", "ALERT OFF"), 192, 125),
     ];
-    for (text, left, top) in labels {
+    for (control, text, left, top) in labels {
+        if pressed == Some(control) {
+            font::blit_sup1(fb, [0, 118, 105, 22], (left, top), false);
+        }
         let x = left + (101 - 8 * text.len() as i32) / 2;
         // The big letters have no full stop, so one is made from the foot of a dash.
         font::draw_og_text(fb, x, top + 7, 1, &text.replace('.', " "));

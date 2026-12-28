@@ -284,6 +284,8 @@ struct PlayingState {
     roster: Option<roster::Roster>,
     /// A button shown pressed in before it takes effect, and since when.
     pressed: Option<(Button, std::time::Instant)>,
+    /// The toolbar's button that is in for as long as what it opened is there.
+    tool_in: Option<(usize, std::time::Instant)>,
     /// Something to know, in a box until it is answered.
     notice: Option<String>,
     /// The last `status_msg` seen, and when it came.
@@ -379,6 +381,8 @@ enum Button {
     No,
     LeaveSettings,
     LeaveRoster,
+    /// One on the settings page, which draws it itself.
+    Setting(options::Control),
 }
 
 impl Button {
@@ -386,15 +390,16 @@ impl Button {
     const HELD: std::time::Duration = std::time::Duration::from_millis(150);
 
     /// Where its pressed picture is on `SUP1.GIF`, and where that goes (`0x471E4`).
-    fn pressed_picture(self) -> ([i32; 4], (i32, i32)) {
+    fn pressed_picture(self) -> Option<([i32; 4], (i32, i32))> {
         let (left, at) = match self {
             Self::Seen => (135, (150, 123)),
             Self::Yes => (135, (129, 123)),
             Self::No => (157, (170, 123)),
             Self::LeaveSettings => (135, (150, 178)),
             Self::LeaveRoster => (135, (160, 178)),
+            Self::Setting(_) => return None,
         };
-        ([left, 28, 21, 19], at)
+        Some(([left, 28, 21, 19], at))
     }
 }
 
@@ -406,13 +411,48 @@ impl PlayingState {
         }
     }
 
+    /// Whether something that a button of the toolbar opened is still there.
+    fn tool_is_used(&self) -> bool {
+        self.confirm_leave || self.notice.is_some() || self.roster.is_some() || self.show_options || self.chat_active
+    }
+
+    /// Lets the toolbar's button out again. Returns whether it did.
+    fn let_tool_out(&mut self, now: std::time::Instant) -> bool {
+        !self.tool_is_used() && self.tool_in.take_if(|(_, at)| now >= *at + Button::HELD).is_some()
+    }
+
+    /// Whether the toolbar's `i`th picture is of a button that is in: one just used, or the one
+    /// whose pointer is out (`0x4A7DC`).
+    fn tool_looks_pressed(&self, i: usize) -> bool {
+        self.tool_in.is_some_and(|(tool, _)| tool == i)
+            || (self.active_cursor != 0 && i + 4 == usize::from(self.active_cursor) + 9)
+    }
+
+    /// Does what a button of the settings page is for, other than what leads to another screen.
+    fn change_setting(&mut self, control: options::Control, cfg: &mut LauncherConfig) {
+        match control {
+            options::Control::Animation => {
+                (self.anim_enabled, self.board_speed) = options::next_animation(self.anim_enabled, self.board_speed);
+                cfg.board_speed = self.board_speed;
+            }
+            options::Control::Grid => self.show_grid = !self.show_grid,
+            options::Control::Squares => self.squares_enabled = !self.squares_enabled,
+            options::Control::Alert => self.alert_enabled = !self.alert_enabled,
+            options::Control::Keys => (self.show_options, self.show_key_cfg) = (false, true),
+            // Nothing to set up or switch to without a joystick.
+            _ => {}
+        }
+        cfg.options = self.options(cfg.options);
+    }
+
     /// When something held or pressed next needs doing.
     fn button_due(&self) -> Option<std::time::Instant> {
         let pressed = self.pressed.map(|(_, at)| at + Button::HELD);
         // Under a notice the box waits.
         let open = self.spell_picker.as_ref().filter(|_| self.notice.is_none());
         let picker = open.and_then(|open| open.picker.due(std::time::Instant::now()));
-        pressed.or(picker).or_else(|| self.roster.as_ref().and_then(roster::Roster::due))
+        let tool = self.tool_in.filter(|_| !self.tool_is_used()).map(|(_, at)| at + Button::HELD);
+        pressed.or(tool).or(picker).or_else(|| self.roster.as_ref().and_then(roster::Roster::due))
     }
 
     fn load(cfg: &LauncherConfig, audio: Option<AudioEngine>) -> Result<Self, String> {
@@ -707,6 +747,7 @@ impl PlayingState {
             roster: None,
             notice: None,
             pressed: None,
+            tool_in: None,
             said: (String::new(), std::time::Instant::now()),
             confirm_end: false,
             confirm_nova: false,
@@ -2738,55 +2779,17 @@ fn main() {
                     if p.show_options {
                         let size = window.inner_size();
                         let (ox, oy) = window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
-                        let Some(control) = options::control_at(ox, oy) else { return };
+                        let Some(control) = options::control_at(ox, oy).filter(|_| p.pressed.is_none()) else { return };
                         match control {
-                            options::Control::Exit => {
-                                p.press_button(Button::LeaveSettings);
-                                window.request_redraw();
-                                return;
-                            }
-                            options::Control::Save | options::Control::Load => {
-                                p.show_options = false;
-                                let tmp = std::mem::replace(
-                                    &mut app_state,
-                                    AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir))),
-                                );
-                                if let AppState::Playing(ps) = tmp {
-                                    let save = control == options::Control::Save;
-                                    app_state = AppState::LoadDialog {
-                                        dlg: Box::new(SaveLoadDialogState::load(&cfg.game_dir, save)),
-                                        return_to: Some(ps),
-                                    };
-                                }
-                                window.request_redraw();
-                                return;
-                            }
-                            options::Control::Keys => {
-                                p.show_options = false;
-                                p.show_key_cfg = true;
-                            }
-                            // Nothing to set up or switch to without a joystick.
-                            options::Control::Calibrate
-                            | options::Control::FirstControl
-                            | options::Control::SecondControl => {}
-                            options::Control::Animation => {
-                                (p.anim_enabled, p.board_speed) = options::next_animation(p.anim_enabled, p.board_speed);
-                                cfg.board_speed = p.board_speed;
-                            }
-                            options::Control::Grid => p.show_grid = !p.show_grid,
-                            options::Control::Squares => p.squares_enabled = !p.squares_enabled,
-                            options::Control::Alert => p.alert_enabled = !p.alert_enabled,
+                            options::Control::Exit => p.press_button(Button::LeaveSettings),
                             options::Control::Music | options::Control::Sound => {
                                 p.dragged_slider = Some(control);
                                 p.drag_slider(ox, &mut cfg.options);
+                                cfg.options = p.options(cfg.options);
+                                let _ = cfg.save_to_file(&launcher_cfg());
                             }
+                            _ => p.press_button(Button::Setting(control)),
                         }
-                        // The sound slider is heard at its new level when let go.
-                        if let (Some(a), None) = (&p.audio, p.dragged_slider) {
-                            a.play("BUTTON.RAW");
-                        }
-                        cfg.options = p.options(cfg.options);
-                        let _ = cfg.save_to_file(&launcher_cfg());
                         window.request_redraw();
                         return;
                     }
@@ -2905,6 +2908,9 @@ fn main() {
                         if true {
                             if let Some(a) = &p.audio {
                                 a.play("BUTTON.RAW");
+                            }
+                            if let 4..=7 = btn_id {
+                                p.tool_in = Some((btn_id as usize - 4, std::time::Instant::now()));
                             }
                             match btn_id {
                                 // The orders wait for one's own turn.
@@ -4232,8 +4238,7 @@ fn main() {
                                         if i == 4 || i == 5 {
                                             continue;
                                         }
-                                        let pressed = p.active_cursor != 0
-                                            && (i + 4) == (p.active_cursor as usize + 9);
+                                        let pressed = p.tool_looks_pressed(i);
                                         let fidx = if pressed { i + 13 } else { i };
                                         if let Some((fw, fh, x_off, y_off, px)) = a.sbuts_frames.get(fidx) {
                                             let (bx, by) = og_ui::SPELL_ICON_POSITIONS[i + 13];
@@ -4275,8 +4280,7 @@ fn main() {
                                         if i == 5 {
                                             continue;
                                         }
-                                        let pressed = p.active_cursor != 0
-                                            && (i + 4) == (p.active_cursor as usize + 9);
+                                        let pressed = p.tool_looks_pressed(i);
                                         let fidx = if pressed { i + 13 } else { i };
                                         if let Some((fw, fh, x_off, y_off, px)) = a.sbuts_frames.get(fidx) {
                                             let (bx, by) = og_ui::SPELL_ICON_POSITIONS[i];
@@ -4330,7 +4334,11 @@ fn main() {
                                     f.fill_rect(16, 16, 288, 176, 0x0010141E);
                                     f.stroke_rect(16, 16, 288, 176, 0x00FFD700);
                                 }
-                                options::draw(&mut f, &p.options(cfg.options), p.board_speed);
+                                let pressed = match p.pressed {
+                                    Some((Button::Setting(control), _)) => Some(control),
+                                    _ => None,
+                                };
+                                options::draw(&mut f, &p.options(cfg.options), p.board_speed, pressed);
                             } else if let Some(credits) = &p.show_credits {
                                 credits.render(&mut f, std::time::Instant::now());
                             } else if p.show_key_cfg {
@@ -4384,8 +4392,7 @@ fn main() {
                                 crate::renderer::render_trap_lock(&mut f, atlas, puzzle, p.lock_held);
                             }
                         }
-                        if let Some((button, _)) = p.pressed {
-                            let (from, to) = button.pressed_picture();
+                        if let Some((from, to)) = p.pressed.and_then(|(button, _)| button.pressed_picture()) {
                             // Colour 0 is left clear, so that the button keeps its border.
                             font::blit_sup1(&mut f, from, to, false);
                         }
@@ -4725,12 +4732,34 @@ fn main() {
                             window.request_redraw();
                         }
                     }
+                    if p.let_tool_out(now) {
+                        scene_dirty = true;
+                        window.request_redraw();
+                    }
                     if p.pressed.is_some_and(|(_, at)| now >= at + Button::HELD) {
                         scene_dirty = true;
                         window.request_redraw();
                         match p.pressed.take().map(|(button, _)| button) {
                             Some(Button::Seen) => p.notice = None,
                             Some(Button::LeaveSettings) => p.show_options = false,
+                            // The page was left with a key meanwhile.
+                            Some(Button::Setting(_)) if !p.show_options => {}
+                            Some(Button::Setting(control @ (options::Control::Save | options::Control::Load))) => {
+                                p.show_options = false;
+                                let menu = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                                if let AppState::Playing(playing) = std::mem::replace(&mut app_state, menu) {
+                                    let is_save = control == options::Control::Save;
+                                    app_state = AppState::LoadDialog {
+                                        dlg: Box::new(SaveLoadDialogState::load(&cfg.game_dir, is_save)),
+                                        return_to: Some(playing),
+                                    };
+                                }
+                                return;
+                            }
+                            Some(Button::Setting(control)) => {
+                                p.change_setting(control, &mut cfg);
+                                let _ = cfg.save_to_file(&launcher_cfg());
+                            }
                             Some(Button::LeaveRoster) => p.roster = None,
                             Some(button @ (Button::Yes | Button::No)) => {
                                 let yes = matches!(button, Button::Yes);
@@ -5238,6 +5267,41 @@ mod tests {
         // An order's number is its button's, and the cursor picked up there is that less 9.
         for button in 13..=16u8 {
             assert_eq!(order_of_cursor(button - 9).map(|order| order as u8), Some(button));
+        }
+    }
+
+    #[test]
+    fn buttons_go_in_until_what_they_opened_is_gone() {
+        let mut p = field(&[(0, 8, (20, 10)), (1, 3, (35, 35))]);
+        let now = std::time::Instant::now();
+        let later = now + Button::HELD;
+        (p.tool_in, p.confirm_leave) = (Some((0, now)), true);
+        assert!(!p.let_tool_out(later) && p.tool_looks_pressed(0) && !p.tool_looks_pressed(1));
+        p.confirm_leave = false;
+        assert!(!p.let_tool_out(now) && p.button_due() == Some(later));
+        assert!(p.let_tool_out(later) && !p.tool_looks_pressed(0));
+
+        let (mut cfg, _) = playing();
+        font::init_og_font(&cfg.game_dir);
+        let grid = p.show_grid;
+        p.change_setting(options::Control::Grid, &mut cfg);
+        assert_eq!([p.show_grid, cfg.options.grid], [!grid; 2]);
+        let page = |pressed| {
+            let mut fb = Framebuffer::new(ViewMode::Battle);
+            let gif = std::fs::read(cfg.game_dir.join("OPTIONS.GIF")).unwrap();
+            shop::copy(&mut fb, &dl_assets::gif::GifImage::parse(&gif).unwrap(), [0, 0, 320, 200], (0, 0), true);
+            options::draw(&mut fb, &cfg.options, 100, pressed);
+            fb
+        };
+        let (out, inside) = (page(None), page(Some(options::Control::Grid)));
+        // Only that button looks different.
+        let changed: Vec<_> = (0..64_000).filter(|&i| out.pixels[i] != inside.pixels[i]).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|i| (26..131).contains(&(i % 320)) && (125..147).contains(&(i / 320))));
+        if let Ok(to) = std::env::var("SHOW_DIR") {
+            let mut ppm = b"P6 320 200 255\n".to_vec();
+            ppm.extend(inside.pixels.iter().flat_map(|p| p.to_be_bytes()[1..].to_vec()));
+            std::fs::write(Path::new(&to).join("settings-in.ppm"), ppm).unwrap();
         }
     }
 
