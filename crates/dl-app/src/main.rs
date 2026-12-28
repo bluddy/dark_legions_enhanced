@@ -889,8 +889,12 @@ impl PlayingState {
         }
         let conjure = open.caster_type == 2;
         let action = GameAction::Summon { slot, form: who, x: x as u8, y: y as u8, cost, conjure };
-        self.perform(action);
-        self.status_msg.clear();
+        self.status_msg = match self.perform(action) {
+            ActionOutcome::Summoned { trap: Some(trap), .. } => {
+                TrapType::from_trap_byte(trap).map_or("TRAP!".to_string(), |trap| format!("{trap:?} TRAP!"))
+            }
+            _ => String::new(),
+        };
     }
 
     fn selected_id(&self) -> Option<u16> {
@@ -3078,11 +3082,9 @@ fn main() {
                                         p.status_msg.clear();
                                     }
                                     PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn => {
-                                        // Where an enemy's trap lies, nothing comes of it (`0x4FFC4`).
+                                        // An enemy's trap there goes off once the creature is made (BF-37).
                                         p.status_msg.clear();
-                                        if p.session.board.trap_at(ux, uy).unwrap_or(0) == 0 {
-                                            p.open_picker(ps.caster_slot, Some((tx as i16, ty as i16)));
-                                        }
+                                        p.open_picker(ps.caster_slot, Some((tx as i16, ty as i16)));
                                     }
                                     PendingSpecialKind::ThiefDisarm => {
                                         p.perform(GameAction::DisarmAttempt { slot: ps.caster_slot as u8 });

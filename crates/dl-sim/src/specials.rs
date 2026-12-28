@@ -214,11 +214,15 @@ pub fn check_water_teleport_moves(moves_left: u8) -> bool {
 
 /// Validates whether `sub_4FFC4` (`0x500C0..0x501C7`) allows spawning an illusion or
 /// conjured unit of `spawn_char_type` at `(dest_x, dest_y)`.
-pub fn can_spawn_at(board: &StrategicBoard, dest_x: usize, dest_y: usize, spawn_char_type: u8) -> bool {
+///
+/// Not on one's own trap. On an enemy's it can, and springs it: the original did nothing there,
+/// which gave the trap away (BF-37).
+pub fn can_spawn_at(board: &StrategicBoard, player: usize, dest_x: usize, dest_y: usize, spawn_char_type: u8) -> bool {
     if board.occupancy_at(dest_x, dest_y).unwrap_or(1) != 0 || board.object_at(dest_x as i16, dest_y as i16) {
         return false;
     }
-    if board.trap_at(dest_x, dest_y).unwrap_or(1) != 0 {
+    let trap = board.trap_at(dest_x, dest_y).unwrap_or(0);
+    if trap != 0 && usize::from((trap & 0x20) >> 5) == player {
         return false;
     }
     let tile = board.terrain_at(dest_x, dest_y).unwrap_or(0);
@@ -253,7 +257,7 @@ pub fn execute_illusion_or_conjure(
     hp_cost: u8,
     conjure: bool,
 ) -> Option<usize> {
-    if player_idx >= 2 || !can_spawn_at(board, dest_x, dest_y, spawn_char_type) {
+    if player_idx >= 2 || !can_spawn_at(board, player_idx, dest_x, dest_y, spawn_char_type) {
         return None;
     }
     let caster_hp = board.players[player_idx].units.get(caster_slot)?.hp();
@@ -964,8 +968,8 @@ mod tests {
     #[test]
     fn spawn_water_restriction_allows_only_water_elemental() {
         let board = board_with_unit(1, 20, 1); // (5, 5) has water tile 1
-        assert!(!can_spawn_at(&board, 5, 5, 3));
-        assert!(can_spawn_at(&board, 5, 5, 9));
+        assert!(!can_spawn_at(&board, 0, 5, 5, 3));
+        assert!(can_spawn_at(&board, 0, 5, 5, 9));
     }
 
     #[test]

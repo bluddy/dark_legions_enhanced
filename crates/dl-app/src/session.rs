@@ -54,7 +54,8 @@ pub enum ActionOutcome {
     Rejected(&'static str),
     Done,
     WizardHit { killed: bool },
-    Summoned { slot: usize },
+    /// `trap`: the enemy's trap it appeared on, which has gone off.
+    Summoned { slot: usize, trap: Option<u8> },
     Scream { hits: usize, banished: usize },
     TrollToggled { to_rock: bool },
     DisarmFailed { thief_died: bool },
@@ -655,7 +656,11 @@ impl GameSession {
                 if !conjure {
                     self.illusions.append(unit_id(player, slot), unit_id(player, new_slot));
                 }
-                ActionOutcome::Summoned { slot: new_slot }
+                let trap = self.board.trap_at(x as usize, y as usize).filter(|&trap| trap != 0);
+                if let Some(trap_byte) = trap {
+                    self.spring_trap(player, new_slot, trap_byte);
+                }
+                ActionOutcome::Summoned { slot: new_slot, trap }
             }
             GameAction::Teleport { slot, x, y } => {
                 let (slot, x, y) = (slot as usize, x as i16, y as i16);
@@ -1105,7 +1110,7 @@ mod tests {
         for dx in -1..=1 {
             for dy in -1..=1 {
                 let (x, y) = ((u.x() + dx) as usize, (u.y() + dy) as usize);
-                if dl_sim::specials::can_spawn_at(&s.board, x, y, form) {
+                if dl_sim::specials::can_spawn_at(&s.board, 0, x, y, form) {
                     return (x as u8, y as u8);
                 }
             }
@@ -1228,12 +1233,47 @@ mod tests {
             s.board.players[0].units[0].set_hp(60);
             let (x, y) = summon_tile(&s, 6);
             let summon = GameAction::Summon { slot: 0, form: 6, x, y, cost: 15, conjure };
-            let ActionOutcome::Summoned { slot } = s.perform(0, summon, None) else {
+            let ActionOutcome::Summoned { slot, .. } = s.perform(0, summon, None) else {
                 panic!("summon rejected");
             };
             remove_unit(&mut s.board, 1);
             s.illusions.prune(&mut s.board);
             assert_eq!(s.board.players[0].units[slot].max_hp() > 0, conjure);
+        }
+    }
+
+    #[test]
+    fn a_creature_called_onto_an_enemys_trap_springs_it() {
+        // Void and Poison, of the second player and of the first.
+        for (trap, conjure) in [(17u8, false), (17, true), (21, true)] {
+            let (mut host, mut peer) = two_peers();
+            let (x, y) = summon_tile(&host, 6);
+            let tile = usize::from(x) * BOARD_DIM + usize::from(y);
+            let summon = GameAction::Summon { slot: 0, form: 6, x, y, cost: 15, conjure };
+            for s in [&mut host, &mut peer] {
+                s.board.players[0].units[0].set_hp(60);
+                s.board.traps[tile] = trap;
+            }
+            // Not on one's own.
+            assert!(matches!(host.perform(0, summon, None), ActionOutcome::Rejected(_)));
+            for s in [&mut host, &mut peer] {
+                s.board.traps[tile] = trap | 0x20;
+                s.events = Some(Vec::new());
+                let ActionOutcome::Summoned { slot, trap: sprung } = s.perform(0, summon, None) else {
+                    panic!("summon rejected");
+                };
+                assert_eq!(sprung, Some(trap | 0x20));
+                assert_eq!(s.board.players[0].units[0].hp(), 45);
+                let creature = &s.board.players[0].units[slot];
+                assert_eq!((creature.is_empty(), s.board.occupancy[tile] == 0), (trap == 17, trap == 17));
+                assert_eq!(s.illusions.entries.iter().any(|&(_, made)| made == unit_id(0, slot)), false);
+                // First it is seen to appear, and then what becomes of it.
+                let events = s.events.as_ref().unwrap();
+                assert!(matches!(events[0].what, Happening::Action(GameAction::Summon { .. })));
+                assert!(!events[0].after.players[0].units[slot].is_empty());
+                assert!(matches!(events[1].what, Happening::Trap { .. }));
+            }
+            assert_same_state(&host, &peer);
         }
     }
 
