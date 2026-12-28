@@ -375,6 +375,9 @@ fn unit_by_id_mut(board: &mut StrategicBoard, uid: u16) -> Option<&mut dl_sim::u
     board.players.get_mut(owner)?.units.get_mut(slot)
 }
 
+/// On the status line, where the original opens a box (DD-15).
+const ENEMY_SEEN: &str = "AN ENEMY COMES INTO SIGHT!";
+
 /// (`0x35B30`)
 const NO_MOVES: &str = "YOU HAVE EXHAUSTED ALL YOUR MOVES FOR THIS TURN.";
 
@@ -916,7 +919,15 @@ impl PlayingState {
             return;
         }
         self.show_whose_turn();
-        told.into_iter().for_each(|text| self.tell(text));
+        // Routine news goes on the status line, each kind once, and losses in a box (DD-15).
+        let (mut routine, losses): (Vec<_>, Vec<_>) =
+            told.into_iter().partition(|text| matches!(*text, "ORDER COMPLETED!" | "SANITY IS REGAINED!"));
+        routine.sort_unstable();
+        routine.dedup();
+        if !routine.is_empty() {
+            self.status_msg = routine.join(" ");
+        }
+        losses.into_iter().for_each(|text| self.tell(text));
         // Once a game (`0x3BDB4`, `0x3540C`).
         let player = self.active_player;
         let holder = unit_by_id(&self.session.board, self.session.board.orb_alive[player]);
@@ -1007,7 +1018,7 @@ impl PlayingState {
             return;
         };
         match self.session.orders.find_by_unit(id) {
-            Some(order) if order.is_insanity => self.tell("THIS CREATURE IS INSANE!"),
+            Some(order) if order.is_insanity => self.status_msg = "THIS CREATURE IS INSANE!".to_string(),
             Some(_) => self.confirm_order = Some(order_type),
             None => self.pick_order_target(order_type),
         }
@@ -1079,6 +1090,10 @@ impl PlayingState {
     fn age_message(&mut self, now: std::time::Instant) -> bool {
         if self.status_msg != self.said.0 {
             self.said = (self.status_msg.clone(), now);
+        } else if self.notice.is_some() {
+            // It is still there to read once the box is gone.
+            self.said.1 = now;
+            return false;
         } else if !self.overhead_view
             && !self.status_msg.is_empty()
             && now.duration_since(self.said.1) >= std::time::Duration::from_secs(4)
@@ -1203,7 +1218,7 @@ impl PlayingState {
         };
         if tiles.is_empty() {
             self.active_cursor = 0;
-            self.tell(none);
+            self.status_msg = none.to_string();
             return;
         }
         self.reachable = tiles;
@@ -1220,8 +1235,7 @@ impl PlayingState {
             let there = self.session.board.occupancy_at(tile.0 as usize, tile.1 as usize).unwrap_or(0);
             self.give_order(order_type, tile, there);
         } else {
-            self.status_msg.clear();
-            self.tell("CANCELLED!");
+            self.status_msg = "CANCELLED!".to_string();
         }
     }
 
@@ -1233,15 +1247,14 @@ impl PlayingState {
         self.session.alert = self.alert_enabled && self.net_tx.is_none();
         let action =
             GameAction::IssueOrder { unit_id, order_type: order_type as u8, x: x as u8, y: y as u8, target_unit_id };
-        self.status_msg.clear();
         let outcome = self.perform(action);
-        if let ActionOutcome::Rejected(why) = outcome {
-            self.tell(why);
-        } else {
-            self.tell("ORDER CONFIRMED");
+        self.status_msg = match outcome {
+            ActionOutcome::Rejected(why) => why,
+            _ => "ORDER CONFIRMED",
         }
+        .to_string();
         match outcome {
-            ActionOutcome::Ordered { spotted: true, .. } => self.tell("AN ENEMY COMES INTO SIGHT!"),
+            ActionOutcome::Ordered { spotted: true, .. } => self.status_msg = ENEMY_SEEN.to_string(),
             ActionOutcome::Ordered { outcome: MoveOutcome::TriggeredTrap { trap_byte }, .. } => {
                 self.status_msg =
                     TrapType::from_trap_byte(trap_byte).map_or("TRAP!".to_string(), |trap| format!("{trap:?} TRAP!"));
@@ -1249,8 +1262,6 @@ impl PlayingState {
             ActionOutcome::Ordered { outcome: MoveOutcome::EnteredCombat { defender_unit_id: foe }, .. } => {
                 let at = unit_by_id(&self.session.board, foe).map(|u| (u.x(), u.y()));
                 self.next_fight = at.map(|(x, y)| (unit_id, foe, x, y));
-                // The fight says enough.
-                self.to_tell.clear();
             }
             _ => {}
         }
@@ -1261,8 +1272,8 @@ impl PlayingState {
     /// Takes back a unit's order (`0x14FF4`).
     fn cancel_order(&mut self, unit_id: u16) {
         match self.perform(GameAction::CancelOrder { unit_id }) {
-            ActionOutcome::OrderCancelled(Some(_)) => self.tell("ORDER CANCELLED!"),
-            ActionOutcome::Rejected(why) => self.tell(why),
+            ActionOutcome::OrderCancelled(Some(_)) => self.status_msg = "ORDER CANCELLED!".to_string(),
+            ActionOutcome::Rejected(why) => self.status_msg = why.to_string(),
             // It had none.
             _ => {}
         }
@@ -3161,11 +3172,10 @@ fn main() {
                                             x: tx as u8,
                                             y: ty as u8,
                                         };
-                                        p.status_msg.clear();
-                                        match p.perform(action) {
-                                            ActionOutcome::Rejected(why) => p.tell(why),
-                                            _ => {}
-                                        }
+                                        p.status_msg = match p.perform(action) {
+                                            ActionOutcome::Rejected(why) => why.to_string(),
+                                            _ => String::new(),
+                                        };
                                     }
                                     PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn => {
                                         // An enemy's trap there goes off once the creature is made (BF-37).
@@ -3184,7 +3194,7 @@ fn main() {
                                             ));
                                             p.status_msg.clear();
                                         } else {
-                                            p.notice = Some("NO TRAP IS FOUND!".to_string());
+                                            p.status_msg = "NO TRAP IS FOUND!".to_string();
                                         }
                                     }
                                     PendingSpecialKind::WaterTeleport | PendingSpecialKind::FlyTeleport => {
@@ -3211,7 +3221,7 @@ fn main() {
                                                     .map_or("TRAP!".to_string(), |t| format!("{t:?} TRAP!"));
                                             }
                                             ActionOutcome::Rejected(why) => p.status_msg = why.to_string(),
-                                            _ if news => p.tell("AN ENEMY COMES INTO SIGHT!"),
+                                            _ if news => p.status_msg = ENEMY_SEEN.to_string(),
                                             _ => {}
                                         }
                                     }
@@ -3230,7 +3240,7 @@ fn main() {
                                 p.status_msg.clear();
                                 // The original says so for these only (`0x4FFC4`).
                                 if matches!(ps.kind, PendingSpecialKind::IllusionSpawn | PendingSpecialKind::ConjureSpawn) {
-                                    p.tell("CANCELLED!");
+                                    p.status_msg = "CANCELLED!".to_string();
                                 }
                                 window.request_redraw();
                                 return;
@@ -3242,7 +3252,7 @@ fn main() {
                                 let Some(route) =
                                     p.session.plan_move(p.active_player, slot, (tx as i16, ty as i16), alert)
                                 else {
-                                    p.tell(NO_MOVES);
+                                    p.status_msg = NO_MOVES.to_string();
                                     window.request_redraw();
                                     return;
                                 };
@@ -3274,7 +3284,7 @@ fn main() {
                                         p.status_msg = tname;
                                     }
                                     MoveOutcome::Moved if route.spotted => {
-                                        p.tell("AN ENEMY COMES INTO SIGHT!");
+                                        p.status_msg = ENEMY_SEEN.to_string();
                                     }
                                     _ => {}
                                 }
@@ -3325,10 +3335,10 @@ fn main() {
                                     } else if p.session.moves_per_turn_limit > 0 && p.session.moves_remaining <= 0 {
                                         p.selected_slot = None;
                                         p.reachable.clear();
-                                        p.tell(NO_MOVES);
+                                        p.status_msg = NO_MOVES.to_string();
                                     } else if u.is_insane() {
                                         p.reachable.clear();
-                                        p.tell("THIS CHARACTER IS INSANE!");
+                                        p.status_msg = "THIS CHARACTER IS INSANE!".to_string();
                                     } else {
                                         p.reachable =
                                             reachable_tiles(&p.session.board, owner, u.char_type(), u.x(), u.y(), moves);
@@ -5422,8 +5432,8 @@ mod tests {
         assert_eq!(whereabouts(&p), (10, 10));
         // Not onto one's own.
         p.order_target_picked(OrderType::MoveToTile, (20, 10));
-        assert!(p.tell_next());
-        assert_eq!(p.notice.take().as_deref(), Some("MUST GO TO AN UNOCCUPIED AREA!"));
+        assert_eq!(p.status_msg, "MUST GO TO AN UNOCCUPIED AREA!");
+        assert!(p.to_tell.is_empty());
         p.selected_slot = Some(0);
         p.issue_order_for_selected(OrderType::MoveToTile);
         p.order_target_picked(OrderType::MoveToTile, (10, 25));
@@ -5445,6 +5455,17 @@ mod tests {
         p.session.begin_player_turn(0);
         p.announce_turn();
         assert_eq!(p.to_tell.back().unwrap(), "YOUR TEMPLAR HAS DIED. ORDER IS CANCELLED.");
+    }
+
+    #[test]
+    fn a_message_outlasts_the_box_over_it() {
+        let mut p = field(&[(1, 3, (35, 35))]);
+        let (now, second) = (std::time::Instant::now(), std::time::Duration::from_secs(1));
+        (p.status_msg, p.notice) = (ENEMY_SEEN.to_string(), Some("A BOX".to_string()));
+        assert!(p.age_message(now) && !p.age_message(now + second * 10));
+        p.see_notice();
+        assert!(!p.age_message(now + second * 13) && p.status_msg == ENEMY_SEEN);
+        assert!(p.age_message(now + second * 14) && p.status_msg.is_empty());
     }
 
     #[test]
@@ -5474,6 +5495,9 @@ mod tests {
         while p.tell_next() {
             told.extend(p.notice.take());
         }
+        p.session.notices = vec!["ORDER COMPLETED!", "SANITY IS REGAINED!", "ORDER COMPLETED!"];
+        p.announce_turn();
+        assert_eq!(p.status_msg, "ORDER COMPLETED! SANITY IS REGAINED!");
         assert_eq!(told[0], "YOUR TEMPLAR HAS DIED. ORDER IS CANCELLED.");
         assert!(told[1].starts_with("YOUR ORBKEEPER'S") && told.len() == 2);
         p.announce_turn();
