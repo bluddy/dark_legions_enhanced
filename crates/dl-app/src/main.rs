@@ -5256,6 +5256,8 @@ mod tests {
             if both.iter().all(over) {
                 break;
             }
+            // A thread of its own takes in what the other side sends.
+            std::thread::sleep(std::time::Duration::from_micros(100));
         }
         assert!(both.iter().all(over), "nobody died");
         for (side, p) in both.iter_mut().enumerate() {
