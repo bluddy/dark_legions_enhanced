@@ -2,9 +2,17 @@
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::protocol::NetMessage;
+
+/// How often each side lets the other know that it is still there.
+const HEARTBEAT: Duration = Duration::from_secs(2);
+/// After how long a silence the other side counts as gone.
+const SILENCE: Duration = Duration::from_secs(15);
 
 /// Maximum single frame length (64 KiB) to prevent unbounded allocations.
 /// Room for a full saved game (89 KB), which the host sends when a peer joins.
@@ -17,14 +25,71 @@ pub trait NetTransport {
 }
 
 /// Length-prefixed TCP transport (`u32` big-endian length + `NetMessage` bytes).
+///
+/// Threads of its own read what comes and send a heartbeat, so that neither a game that is busy
+/// drawing nor one that is waiting for a player looks as if it were gone.
 pub struct TcpTransport {
-    stream: TcpStream,
+    stream: Arc<Mutex<TcpStream>>,
+    heard: Receiver<NetMessage>,
+    last_heard: Arc<Mutex<Instant>>,
+    silence: Duration,
+}
+
+fn write_frame(stream: &Mutex<TcpStream>, msg: &NetMessage) -> io::Result<()> {
+    let payload = msg.encode();
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend(payload);
+    let mut stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
+    stream.write_all(&frame)?;
+    stream.flush()
+}
+
+fn read_frame(stream: &mut TcpStream) -> io::Result<NetMessage> {
+    let mut len_buf = [0u8; 4];
+    stream.read_exact(&mut len_buf)?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_FRAME_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
+    }
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf)?;
+    NetMessage::decode(&buf).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed NetMessage"))
 }
 
 impl TcpTransport {
     pub fn from_stream(stream: TcpStream) -> io::Result<Self> {
+        Self::with_times(stream, HEARTBEAT, SILENCE)
+    }
+
+    fn with_times(stream: TcpStream, heartbeat: Duration, silence: Duration) -> io::Result<Self> {
         stream.set_nodelay(true)?;
-        Ok(Self { stream })
+        // A peer that takes nothing in must not hold the game up for ever.
+        stream.set_write_timeout(Some(silence))?;
+        let mut reader = stream.try_clone()?;
+        let stream = Arc::new(Mutex::new(stream));
+        let last_heard = Arc::new(Mutex::new(Instant::now()));
+        let (tell, heard) = mpsc::channel();
+        let clock = Arc::clone(&last_heard);
+        thread::spawn(move || {
+            while let Ok(msg) = read_frame(&mut reader) {
+                *clock.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+                if !matches!(msg, NetMessage::Ping(_)) && tell.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+        let writer = Arc::downgrade(&stream);
+        thread::spawn(move || {
+            // Until the game drops the connection, or it breaks.
+            while let Some(stream) = writer.upgrade() {
+                if write_frame(&stream, &NetMessage::Ping(0)).is_err() {
+                    break;
+                }
+                drop(stream);
+                thread::sleep(heartbeat);
+            }
+        });
+        Ok(Self { stream, heard, last_heard, silence })
     }
 
     pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<Self> {
@@ -37,49 +102,46 @@ impl TcpTransport {
         Self::from_stream(stream)
     }
 
-    /// Non-blocking poll for one incoming `NetMessage`.
+    fn silent_for(&self) -> Duration {
+        self.last_heard.lock().unwrap_or_else(PoisonError::into_inner).elapsed()
+    }
+
+    /// The next message, if one has come. An error means that the other side is gone; everything
+    /// it said before that is given out first.
     pub fn try_recv(&mut self) -> io::Result<Option<NetMessage>> {
-        self.stream.set_nonblocking(true)?;
-        let mut len_buf = [0u8; 4];
-        let res = match self.stream.peek(&mut len_buf) {
-            Ok(4) => {
-                let _ = self.stream.set_nonblocking(false);
-                self.recv().map(Some)
-            }
-            // Nothing to read, ever: the other side has closed.
-            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(_) => Ok(None),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
-        };
-        let _ = self.stream.set_nonblocking(false);
-        res
+        match self.heard.try_recv() {
+            Ok(msg) => Ok(Some(msg)),
+            Err(TryRecvError::Disconnected) => Err(io::ErrorKind::ConnectionAborted.into()),
+            Err(TryRecvError::Empty) if self.silent_for() > self.silence => Err(io::ErrorKind::TimedOut.into()),
+            Err(TryRecvError::Empty) => Ok(None),
+        }
+    }
+}
+
+impl Drop for TcpTransport {
+    fn drop(&mut self) {
+        // The reading thread holds the connection open otherwise.
+        let stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
 impl NetTransport for TcpTransport {
     fn send(&mut self, msg: &NetMessage) -> io::Result<()> {
-        let payload = msg.encode();
-        let len = (payload.len() as u32).to_be_bytes();
-        self.stream.write_all(&len)?;
-        self.stream.write_all(&payload)?;
-        self.stream.flush()
+        write_frame(&self.stream, msg)
     }
 
     fn recv(&mut self) -> io::Result<NetMessage> {
-        let mut len_buf = [0u8; 4];
-        self.stream.read_exact(&mut len_buf)?;
-        let len = u32::from_be_bytes(len_buf) as usize;
-        if len == 0 || len > MAX_FRAME_LEN {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid frame length",
-            ));
+        loop {
+            match self.heard.recv_timeout(self.silence) {
+                Ok(msg) => return Ok(msg),
+                Err(RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::ConnectionAborted.into()),
+                Err(RecvTimeoutError::Timeout) if self.silent_for() > self.silence => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
         }
-        let mut buf = vec![0u8; len];
-        self.stream.read_exact(&mut buf)?;
-        NetMessage::decode(&buf)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed NetMessage"))
     }
 }
 
@@ -145,9 +207,53 @@ mod tests {
         });
 
         let mut client = TcpTransport::connect(addr).unwrap();
-        let ping = NetMessage::Ping(99);
+        let ping = NetMessage::Chat("ECHO".into());
         client.send(&ping).unwrap();
         assert_eq!(client.recv().unwrap(), ping);
         handle.join().unwrap();
+    }
+
+    fn linked() -> (TcpTransport, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let there = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let short = Duration::from_millis(40);
+        (TcpTransport::with_times(listener.accept().unwrap().0, short, 10 * short).unwrap(), there)
+    }
+
+    /// Polls until something comes, or the other side is gone.
+    fn next(transport: &mut TcpTransport) -> io::Result<NetMessage> {
+        loop {
+            if let Some(msg) = transport.try_recv()? {
+                return Ok(msg);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_peer_that_leaves_is_noticed_after_its_last_words() {
+        let (mut here, there) = linked();
+        let mut there = TcpTransport::from_stream(there).unwrap();
+        there.send(&NetMessage::Chat("BYE".into())).unwrap();
+        there.send(&NetMessage::EndTurn).unwrap();
+        drop(there);
+        assert_eq!(next(&mut here).unwrap(), NetMessage::Chat("BYE".into()));
+        assert_eq!(next(&mut here).unwrap(), NetMessage::EndTurn);
+        assert_eq!(next(&mut here).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn a_silent_peer_is_gone_and_a_quiet_one_is_not() {
+        let (mut here, silent) = linked();
+        assert_eq!(next(&mut here).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(silent);
+        let (mut here, quiet) = linked();
+        let quiet = TcpTransport::with_times(quiet, Duration::from_millis(40), SILENCE).unwrap();
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(900) {
+            assert!(here.try_recv().unwrap().is_none());
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(quiet);
     }
 }

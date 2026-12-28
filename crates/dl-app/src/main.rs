@@ -1771,6 +1771,53 @@ impl PlayingState {
         self.battle = shown.clone();
     }
 
+    /// Takes in what the other player has done on the board. Returns whether there was anything.
+    fn hear_peer(&mut self) -> bool {
+        let Some(t) = self.net_tx.as_mut().filter(|_| !self.peer_gone) else { return false };
+        let msg = match t.try_recv() {
+            Ok(Some(msg)) => msg,
+            Ok(None) => return false,
+            Err(_) => {
+                self.peer_gone = true;
+                return true;
+            }
+        };
+        let remote = self.local_player.map_or(1 - self.active_player, |local| 1 - local);
+        match msg {
+            NetMessage::EndTurn => {
+                self.active_player = 1 - self.active_player;
+                self.session.tick_clock();
+                self.session.begin_player_turn(self.active_player);
+                self.selected_slot = None;
+                self.reachable.clear();
+                self.announce_turn();
+            }
+            // Left over from a fight that has already finished here.
+            NetMessage::BattleInput { .. } => {}
+            NetMessage::Chat(txt) => self.status_msg = format!("PEER: {txt}"),
+            other => {
+                // The attacker stands on the move's origin until the battle ends.
+                let attacker = match &other {
+                    NetMessage::StrategicMove(m) => {
+                        dl_sim::board_ext::get_unit_id_at(&self.session.board, m.from_x as usize, m.from_y as usize)
+                            .unwrap_or(0)
+                    }
+                    NetMessage::Action(GameAction::Teleport { slot, .. }) => (remote * 100) as u16 + *slot as u16 + 1,
+                    NetMessage::Action(GameAction::IssueOrder { unit_id, .. }) => *unit_id,
+                    _ => 0,
+                };
+                if let Some(MoveOutcome::EnteredCombat { defender_unit_id }) =
+                    self.session.apply_remote_message(remote, other)
+                {
+                    let at = unit_by_id(&self.session.board, defender_unit_id).map(|u| (u.x(), u.y()));
+                    let (x, y) = at.unwrap_or((10, 10));
+                    self.next_fight = Some((attacker, defender_unit_id, x, y));
+                }
+            }
+        }
+        true
+    }
+
     /// Syncs surviving HP back to `StrategicBoard`, removes defeated unit, and returns
     /// `Some(winner)` if an Orb Keeper died (`combat_sync_to_unit` `0x20768`).
     fn finish_battle(&mut self, cfg: &LauncherConfig) -> Option<Option<usize>> {
@@ -2200,18 +2247,23 @@ fn after_battle(
     p.finish_battle(cfg).map(|w| enter_game_over(p, cfg, w, global_audio))
 }
 
-fn advance_turn(p: &mut PlayingState, cfg: &LauncherConfig) {
+/// Gives the turn to the other player.
+fn hand_over(p: &mut PlayingState) {
     if let Some(t) = p.net_tx.as_mut() {
         let _ = t.send(&NetMessage::EndTurn);
     }
     p.active_player = 1 - p.active_player;
     p.session.tick_clock();
     p.session.begin_player_turn(p.active_player);
-    let auto_saved = p.session.to_saved_game(p.active_player, p.player_human);
-    let _ = std::fs::write(cfg.game_dir.join("SLOT9.GAM"), auto_saved.to_bytes());
     p.selected_slot = None;
     p.reachable.clear();
     p.announce_turn();
+}
+
+fn advance_turn(p: &mut PlayingState, cfg: &LauncherConfig) {
+    hand_over(p);
+    let auto_saved = p.session.to_saved_game(p.active_player, p.player_human);
+    let _ = std::fs::write(cfg.game_dir.join("SLOT9.GAM"), auto_saved.to_bytes());
     if let Some(a) = &p.audio {
         a.play("BUTTON.RAW");
     }
@@ -5053,53 +5105,8 @@ fn main() {
                         elwt.set_control_flow(ControlFlow::WaitUntil(
                             std::time::Instant::now() + std::time::Duration::from_millis(30),
                         ));
-                    } else if let Some(t) = p.net_tx.as_mut().filter(|_| !p.peer_gone) {
-                        let heard = t.try_recv();
-                        if heard.is_err() {
-                            p.peer_gone = true;
-                            scene_dirty = true;
-                            window.request_redraw();
-                        }
-                        if let Ok(Some(msg)) = heard {
-                            let remote_p = 1 - p.active_player;
-                            match msg {
-                                NetMessage::EndTurn => {
-                                    p.active_player = 1 - p.active_player;
-                                    p.session.tick_clock();
-                                    p.session.begin_player_turn(p.active_player);
-                                    p.selected_slot = None;
-                                    p.reachable.clear();
-                                    p.announce_turn();
-                                }
-                                // Left over from a fight that has already finished here.
-                                NetMessage::BattleInput { .. } => {}
-                                NetMessage::Chat(txt) => {
-                                    p.status_msg = format!("PEER: {txt}");
-                                }
-                                other => {
-                                    // The attacker stands on the move's origin until the battle ends.
-                                    let attacker_id = match &other {
-                                        NetMessage::StrategicMove(m) => dl_sim::board_ext::get_unit_id_at(
-                                            &p.session.board,
-                                            m.from_x as usize,
-                                            m.from_y as usize,
-                                        )
-                                        .unwrap_or(0),
-                                        NetMessage::Action(GameAction::Teleport { slot, .. }) => {
-                                            (remote_p * 100) as u16 + *slot as u16 + 1
-                                        }
-                                        _ => 0,
-                                    };
-                                    if let Some(MoveOutcome::EnteredCombat { defender_unit_id }) =
-                                        p.session.apply_remote_message(remote_p, other)
-                                    {
-                                        let (ux, uy) = unit_by_id(&p.session.board, defender_unit_id)
-                                            .map(|u| (u.x(), u.y()))
-                                            .unwrap_or((10, 10));
-                                        p.next_fight = Some((attacker_id, defender_unit_id, ux, uy));
-                                    }
-                                }
-                            }
+                    } else if p.net_tx.is_some() && !p.peer_gone {
+                        if p.hear_peer() {
                             scene_dirty = true;
                             window.request_redraw();
                         }
@@ -5190,6 +5197,8 @@ mod tests {
                         both[side].poll_battle_peer();
                     }
                 }
+                // A thread of its own takes in what the other side sends.
+                std::thread::sleep(std::time::Duration::from_micros(100));
             }
             for _ in 0..20 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
@@ -5466,6 +5475,108 @@ mod tests {
         p.see_notice();
         assert!(!p.age_message(now + second * 13) && p.status_msg == ENEMY_SEEN);
         assert!(p.age_message(now + second * 14) && p.status_msg.is_empty());
+    }
+
+    /// Does what the window's loop does for a network game, until `done`.
+    fn play_until(p: &mut PlayingState, cfg: &LauncherConfig, done: impl Fn(&PlayingState) -> bool) {
+        let since = std::time::Instant::now();
+        while !done(p) {
+            if p.turn_box {
+                p.see_notice();
+            }
+            let (a, b) = (p.battle.c0.clone(), p.battle.c1.clone());
+            assert!(
+                since.elapsed().as_secs() < 10,
+                "{} fight {} on {} tick {}: {:?} {:?}, turn of {}",
+                p.status_msg,
+                p.battle_seq,
+                p.in_battle,
+                p.battle.tick,
+                (a.x, a.y, a.hp),
+                (b.x, b.y, b.hp),
+                p.active_player,
+            );
+            if p.in_battle {
+                p.poll_battle_peer();
+                assert!(after_battle(p, cfg, &mut None, &mut DebugLink::default()).is_none());
+                if p.in_battle {
+                    // Both make for the other, and strike now and then.
+                    let side = p.rollback.as_ref().unwrap().local_side();
+                    let (me, foe) = if side == 0 { (a, b) } else { (b, a) };
+                    let strike = p.battle.tick % 12 == 0;
+                    let way = |from: i32, to: i32| if (to - from).abs() < 6 { 0 } else { (to - from).signum() };
+                    let input = battle_input(way(me.x, foe.x), way(me.y, foe.y), strike, false, false, false);
+                    p.tick_network_battle(input);
+                }
+            } else if p.play_show(std::time::Instant::now(), &mut false).is_none() && !carry_on(p, cfg, &mut None).0 {
+                p.hear_peer();
+            }
+            std::thread::sleep(std::time::Duration::from_micros(300));
+        }
+    }
+
+    /// The game that two machines have come together for.
+    fn met(mut lobby: Lobby, cfg: &LauncherConfig) -> PlayingState {
+        let since = std::time::Instant::now();
+        loop {
+            if let Some(Arrived::Play { peer, session, player_human, begun }) = lobby.poll(cfg).unwrap() {
+                return PlayingState::from_session(cfg, *session, player_human, None, begun, Some(peer)).unwrap();
+            }
+            assert!(since.elapsed().as_secs() < 20, "nobody came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn two_games_play_each_other() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let address = format!("127.0.0.1:{port}");
+        let state = |p: &PlayingState| p.session.to_saved_game(p.active_player, p.player_human).to_bytes();
+        let over = |p: &PlayingState| p.battle_seq == 1 && !p.in_battle;
+
+        let host_at = address.clone();
+        let host = std::thread::spawn(move || {
+            let (cfg, _) = playing();
+            // An Orc, its Templar, and a Phantom that it does not see, on a square whose arena has
+            // nothing between the two.
+            let mut session = field(&[(0, 8, (20, 10)), (1, 5, (10, 9)), (1, 3, (35, 35))]).session;
+            (session.board.orb_alive, session.board.active_player) = ([2, 102], 0);
+            let offer = lobby::Offer::Saved(Box::new(session), [true, true]);
+            let cfg = LauncherConfig { net_mode: NetMode::Host(host_at), ..cfg };
+            let mut p = met(Lobby::host(&cfg, offer).unwrap(), &cfg);
+            (p.audio, p.anim_enabled) = (None, false);
+            assert_eq!((p.local_player, p.is_my_turn()), (Some(0), true));
+            p.selected_slot = Some(0);
+            p.issue_order_for_selected(OrderType::MoveToTile);
+            p.order_target_picked(OrderType::MoveToTile, (10, 5));
+            assert_eq!(p.next_fight, Some((1, 101, 10, 9)));
+            play_until(&mut p, &cfg, over);
+            hand_over(&mut p);
+            let after_fight = state(&p);
+            // The other's turn, and mine again.
+            play_until(&mut p, &cfg, |p| p.is_my_turn());
+            (after_fight, state(&p))
+        });
+
+        let (mut cfg, _) = playing();
+        // It needs no game of its own.
+        cfg.save_name = "NONE.QGM".to_string();
+        cfg.net_mode = NetMode::Join(address);
+        let mut p = met(Lobby::join(&cfg).unwrap(), &cfg);
+        (p.audio, p.anim_enabled) = (None, false);
+        assert_eq!((p.local_player, p.is_my_turn()), (Some(1), false));
+        play_until(&mut p, &cfg, |p| p.battle_seq == 1 && p.is_my_turn());
+        let after_fight = state(&p);
+        hand_over(&mut p);
+        let next_turn = state(&p);
+        // The other game ends, and this one hears of it.
+        play_until(&mut p, &cfg, |p| p.peer_gone);
+        let (hosts_fight, hosts_turn) = host.join().unwrap();
+        assert!(hosts_fight == after_fight, "the fight ended differently");
+        assert!(hosts_turn == next_turn, "the next turn began differently");
+        // One of the two fighters is dead.
+        let fallen = [(0, 0), (1, 0)].map(|(player, slot)| p.session.board.players[player].units[slot].is_empty());
+        assert_ne!(fallen[0], fallen[1]);
     }
 
     #[test]
