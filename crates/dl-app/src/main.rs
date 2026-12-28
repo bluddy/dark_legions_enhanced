@@ -2550,6 +2550,7 @@ fn main() {
                     if next == Next::Place {
                         if let Ok(mut pl) = PlacementState::from_purchase(&cfg.game_dir, p) {
                             pl.set_wide(cfg.wide_board);
+                            pl.grid = cfg.options.grid;
                             app_state = AppState::Placement(Box::new(pl));
                         }
                     }
@@ -3507,6 +3508,7 @@ fn main() {
                                 if next == Next::Place {
                                     if let Ok(mut pl) = PlacementState::from_purchase(&cfg.game_dir, p) {
                                         pl.set_wide(cfg.wide_board);
+                                        pl.grid = cfg.options.grid;
                                         app_state = AppState::Placement(Box::new(pl));
                                     }
                                 }
@@ -3516,6 +3518,10 @@ fn main() {
                         AppState::Placement(pl) => {
                             if let Some(action) = cfg.keys.find(&[Group::Army, Group::Menu], code) {
                                 let next = pl.key(action);
+                                if cfg.options.grid != pl.grid {
+                                    cfg.options.grid = pl.grid;
+                                    let _ = cfg.save_to_file(&launcher_cfg());
+                                }
                                 if let Some(state) = after_placing(next, pl, &cfg, &mut global_audio, &mut building) {
                                     app_state = state;
                                 }

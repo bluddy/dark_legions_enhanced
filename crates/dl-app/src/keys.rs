@@ -126,6 +126,7 @@ actions! {
         SaveArmy "SAVE ARMY" [KeyS],
         LoadArmy "LOAD ARMY" [KeyL],
         PlacementOverhead "OVERHEAD VIEW" [F1],
+        PlacementGrid "GRID" [F6],
         ResetPlacement "RESET PLACES" [KeyR],
     }
     TrapLock "TRAP LOCK" {

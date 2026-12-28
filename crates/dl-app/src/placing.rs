@@ -189,6 +189,8 @@ pub struct PlacementState {
     /// Which of those shown is framed, and so picked.
     framed: usize,
     overhead: bool,
+    /// Lines on the 3D board (`0x362D8`), the same setting as during the game.
+    pub grid: bool,
     /// The next click is on whoever shall hold the Orb.
     choosing_holder: bool,
     notice: Option<Notice>,
@@ -261,6 +263,7 @@ impl PlacementState {
             first: 0,
             framed: 0,
             overhead: false,
+            grid: false,
             choosing_holder: false,
             notice: None,
             newcomer: None,
@@ -924,6 +927,7 @@ impl PlacementState {
                 self.overhead = !self.overhead;
                 self.clamp_camera();
             }
+            Action::PlacementGrid => self.grid = !self.grid,
             Action::ResetPlacement => return self.press(BarButton::Restart),
             Action::Confirm => return self.press(BarButton::Done),
             Action::Back if self.choosing_holder => self.choosing_holder = false,
@@ -1032,7 +1036,7 @@ impl PlacementState {
                 squares.push((self.selected.unwrap_or(0), white, white));
             }
             let atlas = self.atlas.as_ref();
-            render_strategic_og_7x7(fb, &self.board, atlas, cam_x, cam_y, self.active_player, None, &marked, false, &[], &squares, true);
+            render_strategic_og_7x7(fb, &self.board, atlas, cam_x, cam_y, self.active_player, None, &marked, self.grid, &[], &squares, true);
         }
     }
 
@@ -1637,7 +1641,11 @@ mod tests {
         for _ in 0..6 {
             put(&mut state);
         }
-        picture(&state, "board");
+        let plain = picture(&state, "board");
+        state.key(Action::PlacementGrid);
+        assert!(picture(&state, "grid") != plain);
+        state.key(Action::PlacementGrid);
+        assert!(picture(&state, "board") == plain);
         state.key(Action::PlacementOverhead);
         state.scroll(0, 50);
         picture(&state, "above");
