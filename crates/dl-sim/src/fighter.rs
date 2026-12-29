@@ -245,6 +245,7 @@ fn wake(c: &mut Combatant) {
         c.act.wanted = c.facing;
         c.act.stamina_wait = c.stamina_regen_delay;
         c.act.ai.lead = (40, 40);
+        c.act.ai.hold = c.act.ai.hesitation();
     }
 }
 
@@ -565,7 +566,8 @@ pub fn contact_hit(art: Option<&HitArt>, attacker: &mut Combatant, victim: &mut 
             Some(art) => art.strikes(attacker, victim),
             None => square_strikes(attacker, victim),
         };
-        if !struck || attacker.act.stun > 0 {
+        // A weapon goes through one already falling (`0x21742`), and so keeps its power.
+        if !struck || attacker.act.stun > 0 || victim.act.dying > 0 {
             return;
         }
         if parries(victim, attacker) {

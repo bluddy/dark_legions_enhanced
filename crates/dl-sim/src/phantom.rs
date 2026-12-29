@@ -242,6 +242,8 @@ mod tests {
     #[test]
     fn computer_phantom_closes_and_fights() {
         let mut b = duel(300);
+        // Someone it can see.
+        b.c1.char_type = crate::troll::TROLL;
         b.c0.y += 90;
         let walk = open_floor();
         for _ in 0..400 {

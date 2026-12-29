@@ -5,7 +5,7 @@ use crate::battle::{dir_delta, fighters_overlap, move_fighter};
 use crate::splash;
 use crate::combat::{ArenaWalkability, Combatant};
 use crate::fighter::{
-    cue, heading, hurt, in_line, regen, steer, threatens, towards, close, AiState, Controls,
+    cue, heading, hurt, in_line, pick_attack, regen, steer, threatens, towards, close, AiState, Controls,
     PARRY_COST,
 };
 use crate::templates::CHAR_TEMPLATES;
@@ -49,6 +49,9 @@ const WALK_FRAMES: [u8; 27] = [
 const TURN_FRAME: u8 = 12;
 /// Cheapest attack, which the computer keeps in reserve (`0x9A510`).
 const CHEAP: i32 = 1;
+/// What the computer picks from when it is close (`0x9A510`): 1 thrusts, 3 and 7 swing. The charge is
+/// not among them, as that is decided apart.
+const COSTS: [i32; 9] = [0, 1, 0, 2, 0, 0, 0, 2, 0];
 
 pub(crate) fn death_frame(step: u8) -> u8 {
     DEATH_FRAMES[(step as usize).min(DEATH_FRAMES.len() - 1)]
@@ -287,9 +290,12 @@ pub(crate) fn computer_controls(
     }
     match c.act.ai.state {
         AiState::Charge => (input.primary, input.secondary) = (true, true),
-        // The dearest attack it can afford (`0x4E8F0`): swing, else thrust.
-        AiState::Attack if c.stamina > 2 => input.secondary = true,
-        AiState::Attack if c.stamina > 1 => input.primary = true,
+        // The original always takes the dearest it can pay for (`0x4E8F0`, BF-48).
+        AiState::Attack if c.act.cast == 0 => match pick_attack(c, COSTS) {
+            1 => input.primary = true,
+            3 | 7 => input.secondary = true,
+            _ => {}
+        },
         _ => {}
     }
     if c.act.cast == 0 && !(input.primary || input.secondary) {
@@ -407,6 +413,49 @@ mod tests {
         let mut b = duel(40);
         run(&mut b, BOTH, 1);
         assert_eq!((b.c0.stamina, b.c0.act.cast), (30, 0));
+    }
+
+    /// BF-48.
+    #[test]
+    fn the_computers_orc_both_thrusts_and_swings() {
+        let mut b = duel(34);
+        let mut seen = [false; 5];
+        for _ in 0..600 {
+            (b.c0.stamina, b.c1.hp) = (30, 200);
+            let input = crate::fighter::computer_controls(&open_floor(), &mut b.c0, &b.c1);
+            run(&mut b, input, 1);
+            seen[b.c0.act.cast.min(4) as usize] = true;
+        }
+        assert!(seen[THRUST as usize] && seen[SWING as usize] && seen[SWING as usize + 1]);
+    }
+
+    /// The computer takes a moment before it does anything (`0x209AC`), but not at the higher levels.
+    #[test]
+    fn a_fight_starts_with_the_computer_waiting() {
+        for (level, wait) in [(0, 32), (1, 16), (2, 0)] {
+            let mut b = duel(150);
+            b.c0.act.ai.level = level;
+            let mut frames = 0;
+            while crate::fighter::computer_controls(&open_floor(), &mut b.c0, &b.c1) == Controls::default() {
+                frames += 1;
+                assert!(frames < 100);
+            }
+            assert_eq!(frames, wait, "level {level}");
+        }
+    }
+
+    /// A weapon goes through one who is falling, and draws no more blood.
+    #[test]
+    fn the_falling_are_not_struck() {
+        for falling in [false, true] {
+            let mut b = duel(34);
+            if falling {
+                b.c1.hp = 0;
+                b.c1.act.dying = 1;
+            }
+            run(&mut b, SWING_BUTTON, 13);
+            assert_eq!(b.c0.act.power == 0, !falling);
+        }
     }
 
     #[test]

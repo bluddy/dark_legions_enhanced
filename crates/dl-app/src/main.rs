@@ -232,6 +232,8 @@ struct PlayingState {
     overhead_view: bool,
     cam_x: i32,
     cam_y: i32,
+    /// Where each player here was looking when their last turn ended.
+    views: [Option<(i32, i32)>; 2],
     /// How much of the board the 3D view shows.
     geo: Geometry,
     /// Whether the mouse wheel changes that: the launcher's wide view.
@@ -633,35 +635,11 @@ impl PlayingState {
                 .map_err(|e| format!("SEND GAME: {e}"))?;
         }
 
-        let (init_cam_x, init_cam_y) = {
-            // Never show a person where the computer's Orb Holder is.
-            let viewer = local_player
-                .unwrap_or(if player_human[active_player] { active_player } else { 1 - active_player });
-            let orb_id = session.board.orb_alive[viewer];
-            let anchor_unit = if orb_id != 0 {
-                unit_by_id(&session.board, orb_id)
-            } else {
-                None
-            }
-            .or_else(|| {
-                session
-                    .board
-                    .players
-                    .get(viewer)
-                    .and_then(|p| p.units.iter().find(|u| u.max_hp() > 0 && u.hp() > 0))
-            });
-            if let Some(u) = anchor_unit {
-                let n = if cfg.wide_board { Geometry::WIDE.tiles } else { Geometry::ORIGINAL.tiles };
-                let max_x = (session.board.width as i32 - n).max(0);
-                let max_y = (session.board.height as i32 - n).max(0);
-                (
-                    (u.x() as i32 - n / 2).clamp(0, max_x),
-                    (u.y() as i32 - n / 2).clamp(0, max_y),
-                )
-            } else {
-                (0, 0)
-            }
-        };
+        // Never show a person where the computer's Orb Holder is.
+        let viewer = local_player
+            .unwrap_or(if player_human[active_player] { active_player } else { 1 - active_player });
+        let tiles = if cfg.wide_board { Geometry::WIDE.tiles } else { Geometry::ORIGINAL.tiles };
+        let (init_cam_x, init_cam_y) = home_view(&session.board, viewer, tiles);
 
         let mut st = Self {
             arena,
@@ -681,6 +659,7 @@ impl PlayingState {
             overhead_view: false,
             cam_x: init_cam_x,
             cam_y: init_cam_y,
+            views: [None; 2],
             geo: if cfg.wide_board { Geometry::WIDE } else { Geometry::ORIGINAL },
             zoomable: cfg.wide_board,
             selected_slot: None,
@@ -911,6 +890,22 @@ impl PlayingState {
         self.player_human[self.active_player] && self.viewer().is_none_or(|v| v == self.active_player)
     }
 
+    /// Notes where the player whose turn ends was looking (`0x3540C`).
+    fn leave_view(&mut self) {
+        if self.plays_here() {
+            self.views[self.active_player] = Some((self.cam_x, self.cam_y));
+        }
+    }
+
+    /// Shows the player whose turn begins what they were looking at when they ended their last
+    /// (`0x36360`).
+    fn return_view(&mut self) {
+        let player = self.active_player;
+        (self.cam_x, self.cam_y) =
+            self.views[player].unwrap_or_else(|| home_view(&self.session.board, player, self.geo.tiles));
+        self.before_overhead = None;
+    }
+
     /// Says whose turn it is, if two people play, before anything of theirs is shown (`0x353D0`).
     fn show_whose_turn(&mut self) {
         if self.player_human == [true, true] && self.plays_here() {
@@ -926,6 +921,7 @@ impl PlayingState {
         if !self.plays_here() {
             return;
         }
+        self.return_view();
         self.show_whose_turn();
         // Routine news goes on the status line, each kind once, and losses in a box (DD-15).
         let (mut routine, losses): (Vec<_>, Vec<_>) =
@@ -1757,6 +1753,7 @@ impl PlayingState {
         let remote = self.local_player.map_or(1 - self.active_player, |local| 1 - local);
         match msg {
             NetMessage::EndTurn => {
+                self.leave_view();
                 self.active_player = 1 - self.active_player;
                 self.session.tick_clock();
                 self.session.begin_player_turn(self.active_player);
@@ -2304,11 +2301,38 @@ fn after_battle(
     p.finish_battle(cfg).map(|w| enter_game_over(p, cfg, w, global_audio))
 }
 
+/// The view a player starts the game with, `n` tiles across: their Orb Holder, or else whoever they have.
+fn home_view(board: &dl_sim::board::StrategicBoard, viewer: usize, n: i32) -> (i32, i32) {
+    let orb_id = board.orb_alive[viewer];
+    let anchor_unit = if orb_id != 0 {
+        unit_by_id(board, orb_id)
+    } else {
+        None
+    }
+    .or_else(|| {
+        board
+            .players
+            .get(viewer)
+            .and_then(|p| p.units.iter().find(|u| u.max_hp() > 0 && u.hp() > 0))
+    });
+    if let Some(u) = anchor_unit {
+        let max_x = (board.width as i32 - n).max(0);
+        let max_y = (board.height as i32 - n).max(0);
+        (
+            (u.x() as i32 - n / 2).clamp(0, max_x),
+            (u.y() as i32 - n / 2).clamp(0, max_y),
+        )
+    } else {
+        (0, 0)
+    }
+}
+
 /// Gives the turn to the other player.
 fn hand_over(p: &mut PlayingState) {
     if let Some(t) = p.net_tx.as_mut() {
         let _ = t.send(&NetMessage::EndTurn);
     }
+    p.leave_view();
     p.active_player = 1 - p.active_player;
     p.session.tick_clock();
     p.session.begin_player_turn(p.active_player);
@@ -5115,9 +5139,15 @@ fn main() {
                                     // The keyboard drives whichever side the computer does not.
                                     computer.map(|is_computer| (!is_computer).then_some(input[0]))
                                 };
-                                p.battle.begin_tick(&p.walk, inputs);
+                                // The defender goes first, whoever drives it.
+                                p.battle.begin_tick(&p.walk, [None, None]);
                                 for side in [1, 0] {
-                                    if computer[side] && !p.battle.is_over() {
+                                    if p.battle.is_over() {
+                                        break;
+                                    }
+                                    if let Some(input) = inputs[side] {
+                                        p.battle.drive(&p.walk, side, input);
+                                    } else if computer[side] {
                                         p.act_computer_fighter(side);
                                     }
                                 }
@@ -5658,6 +5688,23 @@ mod tests {
         p.player_human = [true, false];
         p.announce_turn();
         assert!(p.notice.is_none() && !p.turn_box);
+    }
+
+    /// Two at one machine do not get each other's view (`0x36360`).
+    #[test]
+    fn each_player_gets_their_own_view_back() {
+        let mut p = field(&[(0, 8, (20, 10)), (1, 3, (35, 35))]);
+        p.player_human = [true, true];
+        p.session.board.orb_alive = [1, 101];
+        (p.cam_x, p.cam_y) = (5, 6);
+        hand_over(&mut p);
+        assert_eq!((p.cam_x, p.cam_y), home_view(&p.session.board, 1, p.geo.tiles));
+        assert_ne!((p.cam_x, p.cam_y), (5, 6));
+        (p.cam_x, p.cam_y) = (30, 31);
+        hand_over(&mut p);
+        assert_eq!((p.cam_x, p.cam_y), (5, 6));
+        hand_over(&mut p);
+        assert_eq!((p.cam_x, p.cam_y), (30, 31));
     }
 
     #[test]

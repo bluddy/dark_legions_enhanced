@@ -48,3 +48,6 @@ comments use (`BF-n`).
 | 43 | Orders | A unit that could get no closer to its goal paced to and fro and wasted its moves. |
 | 44 | Insanity trap | Its victim could be sent somewhere it could never reach, and so stay insane for good. |
 | 45 | Saving | A game saved without a name went into a slot still called empty, and could not be loaded. Armies looked lost the same way. |
+| 46 | Battles | When both struck on the same frame and the attacker's blow landed, the defender's landed too, from any distance. |
+| 47 | Wraith | A one-handed blow showed it standing for a moment between reaching out and drawing back. |
+| 48 | Computer's Orc | It never thrust as long as it could pay for a swing. |
