@@ -74,7 +74,7 @@ use dl_sim::orders::{OrderQueue, OrderType};
 use dl_sim::specials::{
     check_special_preconditions,
     find_adjacent_target_tiles_3x3, teleport_targets,
-    find_ranged_targets_ring_3_to_6, SpecialCheck,
+    find_ranged_targets_ring_3_to_6, thief_targets, SpecialCheck,
 };
 use dl_sim::traps::{TrapDecryptPuzzle, TrapType};
 use font::draw_text;
@@ -1338,14 +1338,7 @@ impl PlayingState {
             }
             10 => self.confirm_nova = true,
             11 => {
-                // `special_thief_disarm @ 0x4F854`: highlight adjacent empty tiles (blind check, -10 HP).
-                let targets = find_adjacent_target_tiles_3x3(
-                    &self.session.board,
-                    ux as i32,
-                    uy as i32,
-                    self.active_player,
-                    true,
-                );
+                let targets = thief_targets(&self.session.board, (ux as i16, uy as i16));
                 if targets.is_empty() {
                     self.status_msg = "NO ADJACENT EMPTY TILE".to_string();
                 } else {

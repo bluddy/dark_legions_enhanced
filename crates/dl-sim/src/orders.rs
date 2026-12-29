@@ -1,7 +1,7 @@
 //! Strategic standing orders (`0x14954`..`0x14FF4`, `0x151C8`..`0x15CB0`).
 
 use crate::board::{StrategicBoard, BOARD_DIM};
-use crate::movement::{decode_unit_id, plan_march, reachable_tiles, March};
+use crate::movement::{decode_unit_id, plan_march, reachable_tiles, uses_flying_reachability, March};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -78,31 +78,6 @@ impl OrderQueue {
         (u.max_hp() > 0 && u.hp() > 0).then_some((slot, u.x(), u.y()))
     }
 
-    /// Finds the nearest living friendly unit of `char_type` by Manhattan distance
-    /// (`unit_find_nearest_by_type @ 0x15BD4`).
-    pub fn find_nearest_friendly_by_type(
-        board: &StrategicBoard,
-        player: usize,
-        from_x: i16,
-        from_y: i16,
-        char_type: u8,
-    ) -> Option<u16> {
-        let base = if player == 0 { 1u16 } else { 101u16 };
-        let mut best_id: Option<u16> = None;
-        let mut best_dist = i32::MAX;
-        for (slot, u) in board.players.get(player)?.units.iter().enumerate().take(100) {
-            if u.max_hp() == 0 || u.hp() == 0 || u.char_type() != char_type {
-                continue;
-            }
-            let d = (u.x() as i32 - from_x as i32).abs() + (u.y() as i32 - from_y as i32).abs();
-            if d < best_dist {
-                best_dist = d;
-                best_id = Some(base + slot as u16);
-            }
-        }
-        best_id
-    }
-
     /// Highlights eligible friendly unit tiles (`order_pick_friendly_unit @ 0x155F0`):
     /// either Templars (`char_type == 8`) or any non-self friendly unit.
     pub fn eligible_friendly_order_targets(
@@ -136,14 +111,14 @@ impl OrderQueue {
     /// (`order_pick_destination @ 0x158B8`): excludes impassable terrain (`6`) and,
     /// for non-Water-Elementals (`char_type != 9`), excludes water (`3`).
     pub fn valid_order_destinations(board: &StrategicBoard, char_type: u8) -> Vec<(i16, i16)> {
-        use crate::movement::terrain_class;
+        use crate::movement::{in_playable_bounds, terrain_class};
 
         let mut out = Vec::new();
         for x in 0..(board.width as usize) {
             for y in 0..(board.height as usize) {
                 let tile = board.terrain.get(x * BOARD_DIM + y).copied().unwrap_or(0);
                 let cls = terrain_class(tile);
-                if cls == 6 || (cls == 3 && char_type != 9) {
+                if cls == 6 || (cls == 3 && char_type != 9) || !in_playable_bounds(board, x as i16, y as i16) {
                     continue;
                 }
                 out.push((x as i16, y as i16));
@@ -153,7 +128,7 @@ impl OrderQueue {
     }
 
     /// Assigns an Insanity-trap random `MoveToTile` standing order (`is_insanity = true`)
-    /// at least `width / 4` and `height / 4` away from the unit (`order_insanity_wander @ 0x15CB0`).
+    /// to a free tile at least `width / 4` across and `height / 4` along from it (`0x15CB0`).
     pub fn issue_insanity_wander(
         &mut self,
         board: &StrategicBoard,
@@ -168,7 +143,10 @@ impl OrderQueue {
         let candidates: Vec<(i16, i16)> = Self::valid_order_destinations(board, ct)
             .into_iter()
             .filter(|&(tx, ty)| {
-                (tx as i32 - ux as i32).abs() >= min_dx || (ty as i32 - uy as i32).abs() >= min_dy
+                (tx as i32 - ux as i32).abs() >= min_dx
+                    && (ty as i32 - uy as i32).abs() >= min_dy
+                    && board.occupancy_at(tx as usize, ty as usize) == Some(0)
+                    && !board.object_at(tx, ty)
             })
             .collect();
         if candidates.is_empty() {
@@ -326,7 +304,15 @@ fn step_toward(
         .filter(|&(x, y)| board.occupancy_at(x as usize, y as usize) == Some(0))
         .min_by_key(|&tile| away(tile))
         .filter(|&tile| away(tile) < away(from))
-        .map(|tile| (tile, moves))
+        .map(|tile| {
+            if uses_flying_reachability(unit.char_type()) {
+                let steps = (tile.0 - from.0).abs() + (tile.1 - from.1).abs();
+                return (tile, steps as u8);
+            }
+            let march = March { fights: true, halts: true };
+            let route = plan_march(board, player, slot, tile, moves, march).filter(|route| route.end() == tile);
+            (tile, route.map_or(moves, |route| route.cost))
+        })
 }
 
 fn relocate(board: &mut StrategicBoard, player: usize, slot: usize, unit_id: u16, to: (i16, i16)) {
@@ -389,14 +375,9 @@ mod tests {
         let mut moves = vec![4u8; board.players[0].units.len()];
         let _ = q.step_orders_for_player(&mut board, 0, &mut moves);
 
-        // `0x15EA4`, `0x15B68`, `0x15BD4`, `0x155F0`, `0x158B8`, `0x15CB0`, `0x14870`:
+        // `0x15EA4`, `0x15B68`, `0x155F0`, `0x158B8`, `0x15CB0`, `0x14870`:
         assert!(q.order_type_for_unit(999).is_none());
         let (_, ox, oy) = OrderQueue::find_unit_xy_by_id(&board, 0, orb_id).expect("orb xy");
-        let oct = board.players[0].units[(orb_id - 1) as usize].char_type();
-        assert_eq!(
-            OrderQueue::find_nearest_friendly_by_type(&board, 0, ox, oy, oct),
-            Some(orb_id)
-        );
         let _ = OrderQueue::eligible_friendly_order_targets(&board, 0, orb_id, false);
         assert!(!OrderQueue::valid_order_destinations(&board, 3).is_empty());
         let ins = q.issue_insanity_wander(&board, 0, orb_id, 42);

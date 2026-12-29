@@ -15,8 +15,8 @@
 //! - `sub_4FD8C` (`0x4FD8C`): Shapeshifter (`15`) cannot morph on water (`terrain_class == 3`)
 
 use crate::placement::{can_place_unit, new_unit, place_unit};
-use crate::board::StrategicBoard;
-use crate::movement::{can_flying_enter_occupied, decode_unit_id, enter_tile, remove_unit, MoveOutcome, terrain_class};
+use crate::board::{StrategicBoard, BOARD_DIM, SEES_UNIT};
+use crate::movement::{can_flying_enter_occupied, decode_unit_id, enter_tile, in_playable_bounds, remove_unit, MoveOutcome, terrain_class};
 use crate::traps::apply_fire_trap;
 use crate::templates::CHAR_TEMPLATES;
 use crate::unit::{Unit, ROCKS};
@@ -645,8 +645,18 @@ pub fn find_adjacent_target_tiles_3x3(
     out
 }
 
-/// Finds ranged enemy targets in the `[-6..+6]` ring excluding the inner `5x5`
-/// (`board_find_ranged_targets_ring_3_to_6` `0x3CF2C`).
+/// Where a Thief at `(x, y)` can feel for a trap: any tile next to it that nobody stands on, with
+/// or without a trap, and it may be one of its own side's (`0x4F854`).
+pub fn thief_targets(board: &StrategicBoard, (x, y): (i16, i16)) -> Vec<(i16, i16)> {
+    (-1..=1)
+        .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+        .filter(|&at| at != (x, y) && in_playable_bounds(board, at.0, at.1) && !board.object_at(at.0, at.1))
+        .filter(|&(x, y)| board.occupancy_at(x as usize, y as usize) == Some(0))
+        .collect()
+}
+
+/// Finds the enemies a Wizard can freeze: those it sees in the `[-6..+6]` ring excluding the inner
+/// `5x5` (`board_find_ranged_targets_ring_3_to_6` `0x3CF2C`).
 pub fn find_ranged_targets_ring_3_to_6(
     board: &StrategicBoard,
     cx: i32,
@@ -654,6 +664,7 @@ pub fn find_ranged_targets_ring_3_to_6(
     player: usize,
 ) -> Vec<(i16, i16)> {
     let mut out = Vec::new();
+    let sight = board.compute_visibility_grid(player);
     let w = board.width as i32;
     let h = board.height as i32;
     for dy in -6..=6 {
@@ -675,7 +686,7 @@ pub fn find_ranged_targets_ring_3_to_6(
             } else {
                 (1, (occ - 101) as usize)
             };
-            if owner == player {
+            if owner == player || sight[nx as usize * BOARD_DIM + ny as usize] & SEES_UNIT == 0 {
                 continue;
             }
             let is_wall = board
@@ -1010,6 +1021,36 @@ mod tests {
         assert_eq!(check_special_preconditions(&board, 0, 0), SpecialCheck::OrbkeeperForbidden);
         assert_eq!(execute_troll_rock_toggle(&mut board, 0, 0), None);
         assert_eq!((board.players[0].units[0].char_type(), board.players[0].units[0].hp()), (6, 90));
+    }
+
+    fn put(board: &mut StrategicBoard, player: usize, slot: usize, char_type: u8, (x, y): (i16, i16)) {
+        let mut unit = new_unit(char_type, char_type).unwrap();
+        unit.set_x(x);
+        unit.set_y(y);
+        board.players[player].units[slot] = unit;
+        board.occupancy[x as usize * BOARD_DIM + y as usize] = [1, 101][player] + slot as u16;
+    }
+
+    #[test]
+    fn a_wizard_only_aims_at_what_it_sees() {
+        let mut board = board_with_unit(0, 50, 4);
+        put(&mut board, 1, 0, 3, (9, 5));
+        put(&mut board, 1, 1, 5, (5, 9));
+        assert_eq!(find_ranged_targets_ring_3_to_6(&board, 5, 5, 0), [(9, 5)]);
+        // A Seer shows it the Phantom.
+        put(&mut board, 0, 1, 7, (6, 6));
+        assert_eq!(find_ranged_targets_ring_3_to_6(&board, 5, 5, 0), [(9, 5), (5, 9)]);
+    }
+
+    #[test]
+    fn a_thief_feels_all_around() {
+        let mut board = board_with_unit(11, 50, 4);
+        put(&mut board, 1, 0, 3, (6, 5));
+        board.traps[4 * BOARD_DIM + 4] = 16;
+        board.traps[4 * BOARD_DIM + 5] = 16 | 0x20;
+        let targets = thief_targets(&board, (5, 5));
+        assert_eq!(targets.len(), 7);
+        assert!(targets.contains(&(4, 4)) && targets.contains(&(4, 5)) && !targets.contains(&(6, 5)));
     }
 
     #[test]

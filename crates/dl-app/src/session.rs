@@ -365,6 +365,7 @@ impl GameSession {
         let id = unit_id(player, slot);
         let trap = TrapType::from_trap_byte(trap_byte);
         let unit = &mut self.board.players[player].units[slot];
+        let was_insane = unit.is_insane();
         if resolve_trap_on_unit(unit, trap_byte) {
             if let Some(w) = remove_unit(&mut self.board, id) {
                 self.winner = Some(w);
@@ -380,7 +381,7 @@ impl GameSession {
                 unit.set_x(x);
                 unit.set_y(y);
             }
-        } else if trap == Some(TrapType::Insanity) && insane {
+        } else if trap == Some(TrapType::Insanity) && insane && !was_insane {
             let _ = self.orders.issue_insanity_wander(&self.board, player, id, chance);
         }
         false
@@ -1311,6 +1312,26 @@ mod tests {
                 assert!(matches!(events[1].what, Happening::Trap { .. }));
             }
             assert_same_state(&host, &peer);
+        }
+    }
+
+    #[test]
+    fn the_insane_wander_far_and_only_go_mad_once() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let saved = SavedGame::parse(&std::fs::read(root.join("game/SLOT0.QGM")).unwrap()).unwrap();
+        let mut s = GameSession::from_saved_game(&saved).unwrap();
+        let sound = |u: &dl_sim::unit::Unit| u.hp() > 0 && dl_sim::traps::is_mind_trap_susceptible(u) && !u.is_illusion();
+        let slot = s.board.players[0].units.iter().position(sound).unwrap();
+        s.spring_trap(0, slot, 0x33);
+        let u = &s.board.players[0].units[slot];
+        assert!(u.is_insane());
+        let order = s.orders.find_by_unit(unit_id(0, slot)).unwrap().clone();
+        let (dx, dy) = ((order.target_x - u.x()).abs(), (order.target_y - u.y()).abs());
+        assert!(dx >= s.board.width as i16 / 4 && dy >= s.board.height as i16 / 4, "{dx} {dy}");
+        for _ in 0..5 {
+            s.tick_clock();
+            s.spring_trap(0, slot, 0x33);
+            assert_eq!(s.orders.find_by_unit(unit_id(0, slot)), Some(&order));
         }
     }
 
