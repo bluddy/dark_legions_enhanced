@@ -840,41 +840,6 @@ pub fn view_army_selection_box_rect(selected_idx: i32, scroll_offset: i32) -> Op
     })
 }
 
-/// Modal popup button actions (`ui_handle_save_load_buttons @ 0x471E4`, `ui_popup_prompt @ 0x47180`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopupButton {
-    Load,
-    Save,
-    Cancel,
-}
-
-/// Hit-tests the save/load/cancel modal buttons relative to dialog origin `(ox, oy)`
-/// (`ui_handle_save_load_buttons @ 0x471E4`).
-pub fn hit_test_popup_buttons(
-    mx: i32,
-    my: i32,
-    ox: i32,
-    oy: i32,
-    is_save_load_mode: bool,
-) -> Option<PopupButton> {
-    if !(ox + 0x46..=ox + 0x60).contains(&mx) {
-        return None;
-    }
-    if is_save_load_mode {
-        if (oy + 0x1F..=oy + 0x3D).contains(&my) {
-            Some(PopupButton::Load)
-        } else if (oy + 0x48..=oy + 0x66).contains(&my) {
-            Some(PopupButton::Save)
-        } else {
-            None
-        }
-    } else if (oy + 0x34..=oy + 0x52).contains(&my) {
-        Some(PopupButton::Cancel)
-    } else {
-        None
-    }
-}
-
 /// `VIEWARMY.GIF` button rects (`view_army_draw_buttons @ 0x4D0B4`): up, down, exit.
 pub fn view_army_button_rects() -> [ButtonBlitRect; 3] {
     [
@@ -1053,9 +1018,6 @@ mod tests {
         assert!(view_army_selection_box_rect(25, 2).is_none());
 
         // Final 10 UI modal/button helpers (`0x422A0`, `0x47180`, `0x471E4`, `0x4CF38`–`0x4D3AC`, `0x52A60`):
-        assert_eq!(hit_test_popup_buttons(0x50, 0x25, 0, 0, true), Some(PopupButton::Load));
-        assert_eq!(hit_test_popup_buttons(0x50, 0x50, 0, 0, true), Some(PopupButton::Save));
-        assert_eq!(hit_test_popup_buttons(0x50, 0x40, 0, 0, false), Some(PopupButton::Cancel));
         assert_eq!(view_army_button_rects().len(), 3);
         assert_eq!(view_army_scroll_button_rect(true, true).src_y, 0xA3);
         assert_eq!(view_army_scroll_button_rect(false, false).src_x, 0x4F);

@@ -13,12 +13,14 @@ mod debug_fight;
 mod debug_link;
 mod editor;
 pub mod fm;
+mod files;
 mod font;
 pub mod jukebox;
 mod key_editor;
 mod keys;
 mod options;
 mod pad;
+mod game_over;
 mod launcher;
 mod lobby;
 pub mod menu;
@@ -86,9 +88,10 @@ use shop::Next;
 use launcher::{hit_test_launcher, render_launcher, LauncherAction};
 use menu::{
     hit_test_closed_door, hit_test_link_screen, hit_test_og_menu, hit_test_quick_start,
-    hit_test_save_load, window_to_og_coords, DoorState, GameOverState, IntroPlayer, LinkAction,
-    OgMainMenu, OgMenuAction, QuickStartAction, SaveLoadDialogState, SaveLoadHit,
+    window_to_og_coords, DoorState, IntroPlayer, LinkAction, OgMainMenu, OgMenuAction, Pressed, QuickStartAction,
 };
+use files::{Files, Kind, Picked};
+use game_over::GameOverState;
 use og_ui::{
     apply_text_input_char, decode_toolbar_button, hit_test_polygon_buttons, KeyConfigState,
     ToolbarAction,
@@ -1916,6 +1919,86 @@ impl PlayingState {
     }
 }
 
+/// What a button of the main menu does.
+fn menu_button(m: &mut OgMainMenu, what: Pressed, cfg: &LauncherConfig) -> Option<AppState> {
+    let files = |kind| AppState::LoadDialog { dlg: Box::new(Files::load(&cfg.game_dir, kind)), return_to: None };
+    match what {
+        Pressed::Main(OgMenuAction::Start) => m.show_quick_start = true,
+        Pressed::Main(OgMenuAction::Load) => return Some(files(Kind::LoadGame)),
+        Pressed::Main(OgMenuAction::Link) => {
+            m.show_link_screen = true;
+            m.link_host_addr = cfg.link_address.clone();
+            m.link_port = cfg.link_port.to_string();
+            m.link_mine = lobby::own_address().unwrap_or_else(|| "UNKNOWN".to_string());
+        }
+        Pressed::Main(OgMenuAction::Quit) => m.confirm_quit = true,
+        Pressed::Quick(QuickStartAction::QuickStart) => return Some(files(Kind::QuickStart)),
+        Pressed::Quick(QuickStartAction::Setup) => {
+            return Some(AppState::Setup(Box::new(SetupState::load(&cfg.game_dir))));
+        }
+    }
+    None
+}
+
+/// Back to the game from which the files were opened, or to the menu.
+fn leave_files(return_to: &mut Option<Box<PlayingState>>, cfg: &LauncherConfig) -> AppState {
+    match return_to.take() {
+        Some(p) => AppState::Playing(p),
+        None => AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir))),
+    }
+}
+
+fn save_slot(
+    dlg: &mut Files,
+    return_to: &mut Option<Box<PlayingState>>,
+    slot: usize,
+    name: &str,
+    cfg: &LauncherConfig,
+) -> Option<AppState> {
+    let p = return_to.as_mut()?;
+    let saved = p.session.to_saved_game(p.active_player, p.player_human);
+    if let Err(why) = std::fs::write(dlg.path(&cfg.game_dir, slot), saved.to_bytes()) {
+        dlg.say(format!("CANNOT SAVE THE GAME. {why}").to_ascii_uppercase());
+        return None;
+    }
+    dlg.name_slot(&cfg.game_dir, slot, name);
+    p.status_msg = format!("SAVED SLOT {}", slot + 1);
+    Some(leave_files(return_to, cfg))
+}
+
+fn load_slot(
+    dlg: &mut Files,
+    return_to: &Option<Box<PlayingState>>,
+    slot: usize,
+    cfg: &LauncherConfig,
+    global_audio: &mut Option<AudioEngine>,
+) -> Option<AppState> {
+    debug_assert!(!dlg.kind().is_save());
+    if return_to.as_ref().is_some_and(|p| p.net_tx.is_some()) {
+        dlg.say("NOT DURING A NETWORK GAME.");
+        return None;
+    }
+    let read = std::fs::read(dlg.path(&cfg.game_dir, slot)).ok().and_then(|bytes| SavedGame::parse(&bytes).ok());
+    let session = read.and_then(|s| {
+        let human = match [s.player_is_human[0] != 0, s.player_is_human[1] != 0] {
+            [false, false] => [true, false],
+            human => human,
+        };
+        Some((GameSession::from_saved_game(&s).ok()?, human))
+    });
+    let Some((session, human)) = session else {
+        dlg.say("CANNOT LOAD SAVED GAME.");
+        return None;
+    };
+    match PlayingState::from_session(cfg, session, human, global_audio.take(), true, None) {
+        Ok(p) => Some(AppState::Playing(Box::new(p))),
+        Err(why) => {
+            dlg.say(why.to_ascii_uppercase());
+            None
+        }
+    }
+}
+
 fn enter_game_over(
     p: &mut PlayingState,
     cfg: &LauncherConfig,
@@ -1923,8 +2006,13 @@ fn enter_game_over(
     global_audio: &mut Option<AudioEngine>,
 ) -> AppState {
     let ph = p.player_human;
+    // Two people at one machine: the one whose turn it is.
+    let viewer = p.local_player.unwrap_or(match ph {
+        [true, true] => p.active_player,
+        [first, _] => usize::from(!first),
+    });
     *global_audio = p.audio.take();
-    AppState::GameOver(Box::new(GameOverState::load(&cfg.game_dir, winner, ph)))
+    AppState::GameOver(Box::new(GameOverState::load(&cfg.game_dir, winner, ph, viewer)))
 }
 
 fn check_orb_winner(board: &StrategicBoard) -> Option<Option<usize>> {
@@ -2267,7 +2355,7 @@ enum AppState {
     Intro(Box<IntroPlayer>),
     OgMenu(Box<OgMainMenu>),
     LoadDialog {
-        dlg: Box<SaveLoadDialogState>,
+        dlg: Box<Files>,
         return_to: Option<Box<PlayingState>>,
     },
     Setup(Box<SetupState>),
@@ -2524,29 +2612,18 @@ fn main() {
                     if m.door_state == DoorState::Opening {
                         return;
                     }
+                    if m.is_pressed() {
+                        return;
+                    }
                     if m.show_quick_start {
                         let size = window.inner_size();
                         let (ox, oy) =
                             window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
-                        if let Some(qa) = hit_test_quick_start(ox, oy) {
+                        if let Some(what) = hit_test_quick_start(ox, oy) {
                             if let Some(a) = &global_audio {
                                 a.play("BUTTON.RAW");
                             }
-                            m.show_quick_start = false;
-                            match qa {
-                                QuickStartAction::QuickStart => {
-                                    app_state = AppState::LoadDialog {
-                                        dlg: Box::new(SaveLoadDialogState::load_quickstart(
-                                            &cfg.game_dir,
-                                        )),
-                                        return_to: None,
-                                    };
-                                }
-                                QuickStartAction::Setup => {
-                                    app_state =
-                                        AppState::Setup(Box::new(SetupState::load(&cfg.game_dir)));
-                                }
-                            }
+                            m.press(Pressed::Quick(what));
                             window.request_redraw();
                         }
                         return;
@@ -2602,33 +2679,7 @@ fn main() {
                         if let Some(a) = &global_audio {
                             a.play("BUTTON.RAW");
                         }
-                        let btn_idx = match action {
-                            OgMenuAction::Start => 0,
-                            OgMenuAction::Load => 1,
-                            OgMenuAction::Link => 2,
-                            OgMenuAction::Quit => 3,
-                        };
-                        m.pressed_btn = Some((btn_idx, std::time::Instant::now()));
-                        match action {
-                            OgMenuAction::Start => {
-                                m.show_quick_start = true;
-                            }
-                            OgMenuAction::Load => {
-                                app_state = AppState::LoadDialog {
-                                    dlg: Box::new(SaveLoadDialogState::load(&cfg.game_dir, false)),
-                                    return_to: None,
-                                };
-                            }
-                            OgMenuAction::Link => {
-                                m.show_link_screen = true;
-                                m.link_host_addr = cfg.link_address.clone();
-                                m.link_port = cfg.link_port.to_string();
-                                m.link_mine = lobby::own_address().unwrap_or_else(|| "UNKNOWN".to_string());
-                            }
-                            OgMenuAction::Quit => {
-                                m.confirm_quit = true;
-                            }
-                        }
+                        m.press(Pressed::Main(action));
                         window.request_redraw();
                     }
                 }
@@ -2636,69 +2687,21 @@ fn main() {
                     let size = window.inner_size();
                     let (ox, oy) =
                         window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
-                    let _popup_hit = og_ui::hit_test_popup_buttons(ox, oy, 0, 0, dlg.is_save);
-                    if let Some(hit) = hit_test_save_load(ox, oy) {
-                        if let Some(a) = &global_audio {
-                            a.play("BUTTON.RAW");
-                        }
-                        match hit {
-                            SaveLoadHit::Cancel => {
-                                if let Some(p) = return_to.take() {
-                                    app_state = AppState::Playing(p);
-                                } else {
-                                    app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
-                                }
+                    let next = match dlg.click(ox, oy, std::time::Instant::now()) {
+                        Picked::Slot(slot) => load_slot(dlg, return_to, slot, &cfg, &mut global_audio),
+                        Picked::Nothing => None,
+                        Picked::Button => {
+                            let audio = return_to.as_ref().and_then(|p| p.audio.as_ref()).or(global_audio.as_ref());
+                            if let Some(a) = audio {
+                                a.play("BUTTON.RAW");
                             }
-                            SaveLoadHit::Slot(slot) => {
-                                if dlg.is_save {
-                                    if slot == 9 {
-                                        dlg.status_msg = "SLOT 9 IS RESERVED FOR AUTOSAVE".to_string();
-                                    } else if let Some(mut p) = return_to.take() {
-                                        let saved = p.session.to_saved_game(p.active_player, p.player_human);
-                                        let path = dlg.slot_path(&cfg.game_dir, slot);
-                                        match std::fs::write(&path, saved.to_bytes()) {
-                                            Ok(()) => {
-                                                dlg.update_slot_name(
-                                                    &cfg.game_dir,
-                                                    slot,
-                                                    &format!("SAVE SLOT {slot}"),
-                                                );
-                                                p.status_msg = format!("SAVED SLOT {slot}");
-                                                app_state = AppState::Playing(p);
-                                            }
-                                            Err(e) => {
-                                                dlg.status_msg = format!("{e}");
-                                                *return_to = Some(p);
-                                            }
-                                        }
-                                    }
-                                } else if return_to.as_ref().is_some_and(|p| p.net_tx.is_some()) {
-                                    dlg.status_msg = "NOT DURING A NETWORK GAME".to_string();
-                                } else if dlg.slot_exists[slot] {
-                                    let path = dlg.slot_path(&cfg.game_dir, slot);
-                                    match std::fs::read(&path)
-                                        .map_err(|e| format!("{e}"))
-                                        .and_then(|b| SavedGame::parse(&b).map_err(|e| format!("{e}")))
-                                        .and_then(|s| {
-                                            let mut ph = [s.player_is_human[0] != 0, s.player_is_human[1] != 0];
-                                            if !ph[0] && !ph[1] {
-                                                ph = [true, false];
-                                            }
-                                            GameSession::from_saved_game(&s)
-                                                .map(|sess| (sess, ph))
-                                                .map_err(|e| format!("{e}"))
-                                        })
-                                        .and_then(|(sess, ph)| {
-                                            PlayingState::from_session(&cfg, sess, ph, global_audio.take(), true, None)
-                                        }) {
-                                        Ok(p) => app_state = AppState::Playing(Box::new(p)),
-                                        Err(e) => dlg.status_msg = e,
-                                    }
-                                }
-                            }
+                            None
                         }
-                        window.request_redraw();
+                    };
+                    if let Some(next) = next {
+                        app_state = next;
                     }
+                    window.request_redraw();
                 }
                 AppState::Setup(s) => {
                     let size = window.inner_size();
@@ -3401,8 +3404,12 @@ fn main() {
                     }
                 }
                 AppState::Credits(_) => elwt.exit(),
-                AppState::GameOver(_) => {
-                    app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                AppState::GameOver(end) => {
+                    let size = window.inner_size();
+                    let at = window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
+                    if end.go_on(Some(at)) {
+                        app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                    }
                     window.request_redraw();
                 }
                 _ => {}
@@ -3557,15 +3564,26 @@ fn main() {
                             app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
                             window.request_redraw();
                         }
-                        AppState::LoadDialog { return_to, .. } => {
-                            if cfg.keys.find(&[Group::Menu], code) == Some(Action::Back) {
-                                if let Some(p) = return_to.take() {
-                                    app_state = AppState::Playing(p);
-                                } else {
-                                    app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                        AppState::LoadDialog { dlg, return_to } => {
+                            if dlg.is_typing() {
+                                let typed = event.text.as_deref().unwrap_or_default();
+                                if let Some((slot, name)) = dlg.type_name(typed) {
+                                    if let Some(next) = save_slot(dlg, return_to, slot, &name, &cfg) {
+                                        app_state = next;
+                                    }
                                 }
                                 window.request_redraw();
+                                return;
                             }
+                            let closes = match cfg.keys.find(&[Group::Menu], code) {
+                                Some(Action::Back) => dlg.back(),
+                                Some(Action::Confirm) if dlg.is_telling() => dlg.back(),
+                                _ => false,
+                            };
+                            if closes {
+                                app_state = leave_files(return_to, &cfg);
+                            }
+                            window.request_redraw();
                         }
                         AppState::OgMenu(m) => match cfg.keys.find(&[Group::MainMenu, Group::Menu], code) {
                             Some(Action::OpenLauncher) => {
@@ -3577,6 +3595,8 @@ fn main() {
                             Some(Action::Back) => {
                                 if m.show_link_screen {
                                     m.show_link_screen = false;
+                                } else if m.show_quick_start {
+                                    m.show_quick_start = false;
                                 } else if m.confirm_quit {
                                     m.confirm_quit = false;
                                 } else {
@@ -3595,7 +3615,7 @@ fn main() {
                             }
                             Some(Action::QuickStart) if !m.show_link_screen => {
                                 app_state = AppState::LoadDialog {
-                                    dlg: Box::new(SaveLoadDialogState::load_quickstart(&cfg.game_dir)),
+                                    dlg: Box::new(Files::load(&cfg.game_dir, Kind::QuickStart)),
                                     return_to: None,
                                 };
                                 window.request_redraw();
@@ -3756,8 +3776,10 @@ fn main() {
                             window.request_redraw();
                         }
                         AppState::Credits(_) => elwt.exit(),
-                        AppState::GameOver(_) => {
-                            app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                        AppState::GameOver(end) => {
+                            if !event.repeat && end.go_on(None) {
+                                app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                            }
                             window.request_redraw();
                         }
                         AppState::Playing(p) if p.unsettled() => {
@@ -4065,7 +4087,7 @@ fn main() {
                                 );
                                 if let AppState::Playing(pl) = tmp {
                                     app_state = AppState::LoadDialog {
-                                        dlg: Box::new(SaveLoadDialogState::load(&cfg.game_dir, true)),
+                                        dlg: Box::new(Files::load(&cfg.game_dir, Kind::SaveGame)),
                                         return_to: Some(pl),
                                     };
                                 }
@@ -4729,7 +4751,41 @@ fn main() {
                         std::time::Instant::now() + std::time::Duration::from_millis(16),
                     ));
                 }
+                AppState::GameOver(end) => {
+                    let now = std::time::Instant::now();
+                    elwt.set_control_flow(match end.tick(now) {
+                        Some(wait) => {
+                            if wait.is_zero() {
+                                scene_dirty = true;
+                                window.request_redraw();
+                            }
+                            ControlFlow::WaitUntil(now + wait)
+                        }
+                        None => ControlFlow::Wait,
+                    });
+                }
+                AppState::LoadDialog { dlg, return_to } => {
+                    let now = std::time::Instant::now();
+                    if dlg.has_left(now) {
+                        app_state = leave_files(return_to, &cfg);
+                        scene_dirty = true;
+                        window.request_redraw();
+                        return;
+                    }
+                    elwt.set_control_flow(match dlg.wait() {
+                        Some(wait) => ControlFlow::WaitUntil(now + wait),
+                        None => ControlFlow::Wait,
+                    });
+                }
                 AppState::OgMenu(m) => {
+                    if let Some(what) = m.take_pressed(std::time::Instant::now()) {
+                        if let Some(next) = menu_button(m, what, &cfg) {
+                            app_state = next;
+                        }
+                        scene_dirty = true;
+                        window.request_redraw();
+                        return;
+                    }
                     if m.tick() {
                         scene_dirty = true;
                         window.request_redraw();
@@ -4909,9 +4965,10 @@ fn main() {
                                 p.show_options = false;
                                 let menu = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
                                 if let AppState::Playing(playing) = std::mem::replace(&mut app_state, menu) {
-                                    let is_save = control == options::Control::Save;
+                                    let saves = control == options::Control::Save;
+                                    let kind = if saves { Kind::SaveGame } else { Kind::LoadGame };
                                     app_state = AppState::LoadDialog {
-                                        dlg: Box::new(SaveLoadDialogState::load(&cfg.game_dir, is_save)),
+                                        dlg: Box::new(Files::load(&cfg.game_dir, kind)),
                                         return_to: Some(playing),
                                     };
                                 }

@@ -21,15 +21,6 @@ use dl_sim::turn::{
     apply_templar_aura, compute_unit_turn_moves, pay_for_creatures, recover_units,
 };
 
-/// Snapshot of strategic board state for turn replay/restore (`board_replay_or_restore_turn` `0x3BEA0`).
-#[derive(Debug, Clone)]
-pub struct TurnSnapshot {
-    pub player_idx: usize,
-    pub terrain: Vec<u8>,
-    pub occupancy: Vec<u16>,
-    pub units: Vec<dl_sim::unit::Unit>,
-}
-
 /// Something that happened on the board, for showing to whoever could see it.
 pub struct Event {
     pub player: usize,
@@ -82,7 +73,6 @@ pub struct GameSession {
     pub winner: Option<usize>,
     pub moves_per_turn_limit: i32,
     pub moves_remaining: i32,
-    pub last_turn_snapshot: Option<TurnSnapshot>,
     /// Whether a unit just given an order stops when an enemy comes into sight.
     pub alert: bool,
     /// What became of the player's orders at the start of the turn.
@@ -135,7 +125,6 @@ impl GameSession {
             winner: None,
             moves_per_turn_limit: 0,
             moves_remaining: 0,
-            last_turn_snapshot: None,
             alert: false,
             notices: Vec::new(),
             illusions: dl_sim::specials::IllusionTracker::default(),
@@ -176,7 +165,6 @@ impl GameSession {
             &mut self.turn_moves[player_idx],
         );
         self.spring_traps_under_movers(player_idx, before);
-        self.last_turn_snapshot = Some(self.capture_turn_snapshot(player_idx));
         dead
     }
 
@@ -199,31 +187,6 @@ impl GameSession {
 
     /// Captures a turn snapshot of `terrain`, `occupancy`, and `players[player_idx]`
     /// (`board_replay_or_restore_turn` `0x3BEA0`).
-    pub fn capture_turn_snapshot(&self, player_idx: usize) -> TurnSnapshot {
-        TurnSnapshot {
-            player_idx,
-            terrain: self.board.terrain.clone(),
-            occupancy: self.board.occupancy.clone(),
-            units: self
-                .board
-                .players
-                .get(player_idx)
-                .map(|p| p.units.clone())
-                .unwrap_or_default(),
-        }
-    }
-
-    /// Restores a previously captured turn snapshot (`board_replay_or_restore_turn` `0x3BEA0`).
-    pub fn restore_turn_snapshot(&mut self, snap: &TurnSnapshot) {
-        self.board.terrain = snap.terrain.clone();
-        self.board.occupancy = snap.occupancy.clone();
-        if let Some(p) = self.board.players.get_mut(snap.player_idx) {
-            p.units = snap.units.clone();
-        }
-        self.board.compute_visibility_grid(0);
-        self.board.compute_visibility_grid(1);
-    }
-
     /// Serializes the live `StrategicBoard` into an OG 89,179-byte `SavedGame` (`save_game_slot` `0x4896C`).
     pub fn to_saved_game(&self, active_player: usize, player_human: [bool; 2]) -> SavedGame {
         let mut trap_grid = self.board.traps.clone();
@@ -1099,11 +1062,6 @@ mod tests {
 
         assert_eq!(peer.board.players[0].units[0].x(), tx);
         assert_eq!(peer.board.players[0].units[0].y(), ty);
-
-        let snap = host.capture_turn_snapshot(0);
-        host.board.terrain[0] = 99;
-        host.restore_turn_snapshot(&snap);
-        assert_ne!(host.board.terrain[0], 99);
 
         let sg = host.to_saved_game(0, [true, false]);
         let bytes = sg.to_bytes();

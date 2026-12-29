@@ -8,9 +8,9 @@ use dl_assets::decompress::expand_data;
 use dl_assets::flc::FlcDecoder;
 use dl_assets::frames::FrameTable;
 use dl_assets::gif::GifImage;
-use dl_assets::save::SlotNames;
 
-use crate::font::{draw_og_text, draw_text};
+use crate::font::{blit_sup1, draw_og_text, draw_text};
+use crate::shop::copy;
 use crate::viewport::{Framebuffer, BATTLE_HEIGHT, BATTLE_WIDTH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub fn window_to_og_coords(px: f64, py: f64, win_w: u32, win_h: u32) -> (i32, i3
     (ox, oy)
 }
 
-fn blit_indexed_rgb8(
+pub fn blit_indexed_rgb8(
     fb: &mut Framebuffer,
     pixels: &[u8],
     palette: &[[u8; 3]; 256],
@@ -396,6 +396,15 @@ pub enum QuickStartAction {
     Setup,
 }
 
+/// A button that is in for a moment, before it does what it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    Main(OgMenuAction),
+    Quick(QuickStartAction),
+}
+
+const PRESS: Duration = Duration::from_millis(120);
+
 /// Exact `320x200` hitboxes from `quick_start` (`0x516CC`).
 pub fn hit_test_quick_start(x: i32, y: i32) -> Option<QuickStartAction> {
     if (46..=151).contains(&x) && (68..=89).contains(&y) {
@@ -427,7 +436,9 @@ pub struct OgMainMenu {
     last_door_tick: Instant,
     pub door_state: DoorState,
     flame_frames: Vec<(u16, u16, i16, i16, Vec<u8>)>,
-    pub pressed_btn: Option<(usize, Instant)>,
+    /// Has the buttons, let out and pressed.
+    linksup: Option<GifImage>,
+    pressed: Option<(Pressed, Instant)>,
     flame_idx: usize,
     last_flame_tick: Instant,
     pub show_quick_start: bool,
@@ -469,6 +480,9 @@ impl OgMainMenu {
             .ok()
             .and_then(|b| GifImage::parse(&b).ok());
         let quick_gif = std::fs::read(game_dir.join("QUICK.GIF"))
+            .ok()
+            .and_then(|b| GifImage::parse(&b).ok());
+        let linksup = std::fs::read(game_dir.join("LINKSUP.GIF"))
             .ok()
             .and_then(|b| GifImage::parse(&b).ok());
         let doors_bytes = std::fs::read(game_dir.join("DOORS03.FLC")).ok();
@@ -520,7 +534,8 @@ impl OgMainMenu {
             last_door_tick: now,
             door_state,
             flame_frames,
-            pressed_btn: None,
+            linksup,
+            pressed: None,
             flame_idx: 0,
             last_flame_tick: now,
             show_quick_start: false,
@@ -590,6 +605,21 @@ impl OgMainMenu {
         true
     }
 
+    pub fn press(&mut self, what: Pressed) {
+        self.pressed = Some((what, Instant::now()));
+    }
+
+    pub fn is_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
+    /// What a button does, once it is out again.
+    pub fn take_pressed(&mut self, now: Instant) -> Option<Pressed> {
+        self.pressed
+            .take_if(|(_, since)| now.saturating_duration_since(*since) >= PRESS)
+            .map(|(what, _)| what)
+    }
+
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
         if self.door_state == DoorState::Opening {
@@ -642,26 +672,19 @@ impl OgMainMenu {
         }
 
         if self.show_quick_start {
-            fb.clear(0x000A0C12);
-            // `quick_start` (0x516CC): blit QUICK.GIF (0..287, 0..80) at screen (20, 40).
-            if let Some(img) = &self.quick_gif {
-                let gw = img.width as usize;
-                let gh = img.height as usize;
-                let cw = 287usize.min(gw).min(fb.width.saturating_sub(20));
-                let ch = 80usize.min(gh).min(fb.height.saturating_sub(40));
-                for y in 0..ch {
-                    for x in 0..cw {
-                        let idx = img.pixels[y * gw + x] as usize;
-                        let [r, g, b] = img.palette[idx];
-                        fb.pixels[(40 + y) * fb.width + (20 + x)] =
-                            ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                    }
-                }
+            // `quick_start` (`0x516CC`).
+            fb.clear(0);
+            if let Some(gif) = &self.quick_gif {
+                copy(fb, gif, [0, 0, 288, 81], (20, 40), true);
             }
-            let c0 = 46 + (101 - ("QUICK START".len() as i32) * 8).max(0) / 2;
-            let c1 = 175 + (101 - ("SETUP".len() as i32) * 8).max(0) / 2;
-            draw_og_text(fb, c0, 74, 1, "QUICK START");
-            draw_og_text(fb, c1, 74, 1, "SETUP");
+            for (what, x, label) in
+                [(QuickStartAction::QuickStart, 46, "QUICK START"), (QuickStartAction::Setup, 175, "SETUP")]
+            {
+                if self.pressed.is_some_and(|(it, _)| it == Pressed::Quick(what)) {
+                    blit_sup1(fb, [0, 118, 105, 22], (x, 68), false);
+                }
+                draw_og_text(fb, x + 2 + (101 - 8 * label.len() as i32) / 2, 75, 1, label);
+            }
             return;
         }
 
@@ -736,11 +759,12 @@ impl OgMainMenu {
             draw_text(fb, 90, 87, 1, 0x00FFD700, "QUIT");
         }
 
-        if let Some((idx, at)) = self.pressed_btn {
-            if at.elapsed() < Duration::from_millis(160) {
-                let rect = crate::og_ui::main_menu_button_rect(idx as i32, true);
-                fb.stroke_rect(rect.dst_x, rect.dst_y, rect.width, rect.height, 0x00FFD700);
-            }
+        // QUIT stays in while it is asked about.
+        let quits = self.confirm_quit.then_some(Pressed::Main(OgMenuAction::Quit));
+        if let (Some(Pressed::Main(what)), Some(gif)) = (self.pressed.map(|(it, _)| it).or(quits), &self.linksup) {
+            let from = crate::og_ui::main_menu_button_rect(what as i32, true);
+            // `draw_frame_` takes the last column and row too.
+            copy(fb, gif, [from.src_x, from.src_y, from.width, from.height], (from.dst_x, from.dst_y), false);
         }
         if self.confirm_quit {
             // The original's own box and buttons (`0x13475`).
@@ -749,228 +773,6 @@ impl OgMainMenu {
             fb.fill_rect(12, 178, 296, 16, 0x0010141E);
             draw_text(fb, 18, 182, 1, 0x00FF8080, &self.status_msg);
         }
-    }
-}
-
-/// Hit-test result inside OG `LOAD.GIF` save/load dialog (`save_load_pick_slot` `0x47E30`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveLoadHit {
-    Slot(usize),
-    Cancel,
-}
-
-/// Maps `320x200` OG coordinates to one of the 10 save slots or Cancel (`save_load_pick_slot` `0x47E30`).
-pub fn hit_test_save_load(x: i32, y: i32) -> Option<SaveLoadHit> {
-    if (151..=171).contains(&x) && (150..=168).contains(&y) {
-        return Some(SaveLoadHit::Cancel);
-    }
-    let mut sx = 57;
-    let mut sy = 61;
-    for i in 0..10 {
-        if (sx..=sx + 89).contains(&x) && (sy - 2..=sy + 10).contains(&y) {
-            return Some(SaveLoadHit::Slot(i));
-        }
-        sy += 18;
-        if i == 4 {
-            sx = 176;
-            sy = 61;
-        }
-    }
-    None
-}
-
-/// OG `LOAD.GIF` Save/Load dialog (`save_load_dialog` `0x47CB4`).
-pub struct SaveLoadDialogState {
-    bg: Option<GifImage>,
-    pub is_save: bool,
-    pub is_quickstart: bool,
-    /// For armies, not games.
-    pub is_army: bool,
-    pub slot_names: [String; 10],
-    pub slot_exists: [bool; 10],
-    pub status_msg: String,
-}
-
-impl SaveLoadDialogState {
-    pub fn load(game_dir: &Path, is_save: bool) -> Self {
-        Self::load_inner(game_dir, is_save, false, false)
-    }
-
-    pub fn load_quickstart(game_dir: &Path) -> Self {
-        Self::load_inner(game_dir, false, true, false)
-    }
-
-    pub fn load_army(game_dir: &Path, is_save: bool) -> Self {
-        Self::load_inner(game_dir, is_save, false, true)
-    }
-
-    fn load_inner(game_dir: &Path, is_save: bool, is_quickstart: bool, is_army: bool) -> Self {
-        let bg = std::fs::read(game_dir.join("LOAD.GIF"))
-            .ok()
-            .and_then(|b| GifImage::parse(&b).ok());
-        let mut slot_names: [String; 10] = std::array::from_fn(|i| format!("SLOT {i}"));
-        let table_name = match (is_quickstart, is_army) {
-            (true, _) => "QSTART.GAM",
-            (_, true) => "SAVES.ARM",
-            _ => "SAVES.GAM",
-        };
-        if let Ok(bytes) = std::fs::read(game_dir.join(table_name)) {
-            if let Ok(table) = SlotNames::parse(&bytes) {
-                for (i, name) in table.names.iter().enumerate().take(10) {
-                    let trimmed = name.trim();
-                    if !trimmed.is_empty() {
-                        slot_names[i] = trimmed.to_string();
-                    }
-                }
-            }
-        }
-        let slot_exists = std::array::from_fn(|i| {
-            if is_army {
-                // The original goes by the names alone.
-                true
-            } else if is_quickstart {
-                game_dir.join(format!("SLOT{i}.QGM")).exists()
-            } else {
-                game_dir.join(format!("SLOT{i}.GAM")).exists()
-                    || game_dir.join(format!("SLOT{i}.QGM")).exists()
-            }
-        });
-        Self {
-            bg,
-            is_save,
-            is_quickstart,
-            is_army,
-            slot_names,
-            slot_exists,
-            status_msg: String::new(),
-        }
-    }
-
-    pub fn slot_path(&self, game_dir: &Path, slot: usize) -> std::path::PathBuf {
-        if self.is_quickstart {
-            return game_dir.join(format!("SLOT{slot}.QGM"));
-        }
-        let gam = game_dir.join(format!("SLOT{slot}.GAM"));
-        if gam.exists() || self.is_save {
-            gam
-        } else {
-            game_dir.join(format!("SLOT{slot}.QGM"))
-        }
-    }
-
-    pub fn update_slot_name(&mut self, game_dir: &Path, slot: usize, label: &str) {
-        if slot >= 10 {
-            return;
-        }
-        self.slot_names[slot] = label.to_string();
-        self.slot_exists[slot] = true;
-        let saves_path = game_dir.join(if self.is_army { "SAVES.ARM" } else { "SAVES.GAM" });
-        let mut table = std::fs::read(&saves_path)
-            .ok()
-            .and_then(|b| SlotNames::parse(&b).ok())
-            .unwrap_or(SlotNames {
-                names: std::array::from_fn(|i| format!("SLOT {i}")),
-                trailing: Some(0),
-            });
-        table.names[slot] = label.to_string();
-        let _ = std::fs::write(&saves_path, table.to_bytes());
-    }
-
-    pub fn render(&self, fb: &mut Framebuffer) {
-        fb.clear(0);
-        // `save_load_dialog` (0x47CB4): blits LOAD.GIF (0..284, 0..145) at screen (18, 30).
-        let dx0 = 18usize;
-        let dy0 = 30usize;
-        if let Some(img) = &self.bg {
-            let gw = img.width as usize;
-            let gh = img.height as usize;
-            let cw = 285usize.min(gw).min(fb.width.saturating_sub(dx0));
-            let ch = 146usize.min(gh).min(fb.height.saturating_sub(dy0));
-            for y in 0..ch {
-                for x in 0..cw {
-                    let idx = img.pixels[y * gw + x] as usize;
-                    let [r, g, b] = img.palette[idx];
-                    fb.pixels[(dy0 + y) * fb.width + (dx0 + x)] =
-                        ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                }
-            }
-        }
-        // `ui_draw_save_slot_list` (0x47FBC): title at (93, 7) on LOAD.GIF -> (111, 37) on screen.
-        let (title_x, title) = if self.is_quickstart {
-            (100, "QUICK START")
-        } else if self.is_army {
-            (111, if self.is_save { "SAVE ARMY" } else { "LOAD ARMY" })
-        } else if self.is_save {
-            (111, "SAVE GAME")
-        } else {
-            (111, "LOAD GAME")
-        };
-        draw_og_text(fb, title_x, 37, 2, title);
-
-        // 10 slots at (56+18, 33+30) = (74, 63), dy = 18, col 2 at x = 175+18 = 193 (`Font 0`).
-        let mut sx = 74;
-        let mut sy = 63;
-        for i in 0..10 {
-            let label = if self.slot_exists[i] {
-                self.slot_names[i].as_str()
-            } else {
-                "- EMPTY -"
-            };
-            draw_og_text(fb, sx, sy, 0, label);
-            sy += 18;
-            if i == 4 {
-                sx = 193;
-                sy = 63;
-            }
-        }
-        if !self.status_msg.is_empty() {
-            fb.fill_rect(24, 178, 272, 14, 0x0010141E);
-            draw_text(fb, 30, 181, 1, 0x00FF8080, &self.status_msg);
-        }
-    }
-}
-
-/// OG Victory / Defeat screen (`check_game_over_0` `0x3B8AC`: `VICTORY.GIF`/`.COL`, `DEFEAT.GIF`/`.COL`).
-pub struct GameOverState {
-    gif: Option<GifImage>,
-    pal: Option<[[u8; 3]; 256]>,
-    pub message: String,
-}
-
-impl GameOverState {
-    pub fn load(game_dir: &Path, winner: Option<usize>, player_human: [bool; 2]) -> Self {
-        let two_player = player_human[0] && player_human[1];
-        let (is_victory, message) = match winner {
-            None => (false, "THE GAME IS A DRAW.".to_string()),
-            Some(w) if two_player => (true, format!("PLAYER {} WINS...", w + 1)),
-            Some(w) if player_human[w] => (true, "CONGRATULATIONS ON YOUR VICTORY.".to_string()),
-            Some(_) => (false, "YOU HAVE BEEN DEFEATED.".to_string()),
-        };
-        let (gif_name, col_name) = if is_victory {
-            ("VICTORY.GIF", "VICTORY.COL")
-        } else {
-            ("DEFEAT.GIF", "DEFEAT.COL")
-        };
-        let gif = std::fs::read(game_dir.join(gif_name))
-            .ok()
-            .and_then(|b| GifImage::parse(&b).ok());
-        let pal = std::fs::read(game_dir.join(col_name))
-            .ok()
-            .and_then(|b| Palette::parse(&b).ok())
-            .map(|p| p.rgb8);
-        Self { gif, pal, message }
-    }
-
-    pub fn render(&self, fb: &mut Framebuffer) {
-        if let Some(gif) = &self.gif {
-            let pal = self.pal.as_ref().unwrap_or(&gif.palette);
-            blit_indexed_rgb8(fb, &gif.pixels, pal, gif.width as usize, gif.height as usize);
-        } else {
-            fb.clear(0x00141822);
-        }
-        fb.fill_rect(16, 174, 288, 20, 0x0010141E);
-        fb.stroke_rect(16, 174, 288, 20, 0x00FFD700);
-        draw_text(fb, 24, 180, 1, 0x00FFD700, &self.message);
     }
 }
 
@@ -1014,22 +816,6 @@ mod tests {
         menu.render(&mut fb);
         assert!(fb.pixels.iter().any(|&p| p != 0));
 
-        let win = GameOverState::load(&game_dir, Some(0), [true, false]);
-        assert_eq!(win.message, "CONGRATULATIONS ON YOUR VICTORY.");
-        win.render(&mut fb);
-        assert!(fb.pixels.iter().any(|&p| p != 0));
-
-        let loss = GameOverState::load(&game_dir, Some(1), [true, false]);
-        assert_eq!(loss.message, "YOU HAVE BEEN DEFEATED.");
-
-        assert_eq!(hit_test_save_load(57, 61), Some(SaveLoadHit::Slot(0)));
-        assert_eq!(hit_test_save_load(176, 61), Some(SaveLoadHit::Slot(5)));
-        assert_eq!(hit_test_save_load(160, 158), Some(SaveLoadHit::Cancel));
-        let dlg = SaveLoadDialogState::load(&game_dir, false);
-        assert!(dlg.slot_exists[0]);
-        dlg.render(&mut fb);
-        assert!(fb.pixels.iter().any(|&p| p != 0));
-        assert_eq!(loss.message, "YOU HAVE BEEN DEFEATED.");
         assert_eq!(hit_test_quick_start(90, 78), Some(QuickStartAction::QuickStart));
         assert_eq!(hit_test_quick_start(220, 78), Some(QuickStartAction::Setup));
         assert!(hit_test_closed_door(150, 110));
@@ -1039,10 +825,32 @@ mod tests {
         assert_eq!(hit_test_link_screen(80, 138), Some(LinkAction::EditAddress));
         assert_eq!(hit_test_link_screen(220, 138), Some(LinkAction::EditPort));
         assert_eq!(hit_test_link_screen(160, 185), Some(LinkAction::Back));
-        let qdlg = SaveLoadDialogState::load_quickstart(&game_dir);
-        assert!(qdlg.is_quickstart);
-        assert!(qdlg.slot_exists[0]);
-        loss.render(&mut fb);
-        assert!(fb.pixels.iter().any(|&p| p != 0));
+    }
+
+    #[test]
+    fn a_button_goes_in_before_it_acts() {
+        let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        crate::font::init_og_font(&game_dir);
+        let mut menu = OgMainMenu::load(&game_dir);
+        menu.door_state = DoorState::Open;
+        let mut fb = Framebuffer::new(ViewMode::Battle);
+        menu.render(&mut fb);
+        let before = fb.pixels.clone();
+        for (what, name) in [
+            (Pressed::Main(OgMenuAction::Load), "load"),
+            (Pressed::Quick(QuickStartAction::Setup), "setup"),
+        ] {
+            menu.show_quick_start = matches!(what, Pressed::Quick(_));
+            menu.press(what);
+            menu.render(&mut fb);
+            assert!(fb.pixels != before);
+            crate::game_over::keep_picture(&fb, &format!("menu-{name}"));
+            assert_eq!(menu.take_pressed(Instant::now()), None);
+            assert_eq!(menu.take_pressed(Instant::now() + PRESS), Some(what));
+            assert!(!menu.is_pressed());
+        }
+        (menu.show_quick_start, menu.confirm_quit) = (false, true);
+        menu.render(&mut fb);
+        crate::game_over::keep_picture(&fb, "menu-quit");
     }
 }

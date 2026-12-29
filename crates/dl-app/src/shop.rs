@@ -9,7 +9,7 @@ use dl_assets::save::{SavedArmy, PLAYER_UNITS_SIZE};
 use crate::font::{blit_sup1, draw_og_paragraph, draw_og_text};
 use crate::keys::Action;
 use crate::lore::{LORE, NAMES};
-use crate::menu::{hit_test_save_load, SaveLoadDialogState, SaveLoadHit};
+use crate::files::{Files, Kind, Picked};
 use crate::setup::{hit_test_buy_screen, ArmyPurchaseState, BuyAction, Placed, CATALOG, CATALOG_LEN};
 use crate::viewport::{Framebuffer, ViewMode};
 
@@ -82,12 +82,6 @@ struct Card {
     from: (i32, i32),
     since: Instant,
     closes: bool,
-}
-
-struct Files {
-    dialog: SaveLoadDialogState,
-    /// Where an army is being saved, and the name typed so far.
-    naming: Option<(usize, String)>,
 }
 
 /// What is going on on the screen.
@@ -293,7 +287,7 @@ impl ArmyPurchaseState {
 
     fn open_files(&mut self, game_dir: &Path, is_save: bool) {
         self.press(Press::Side(usize::from(!is_save)));
-        self.shop.files = Some(Files { dialog: SaveLoadDialogState::load_army(game_dir, is_save), naming: None });
+        self.shop.files = Some(Files::load(game_dir, if is_save { Kind::SaveArmy } else { Kind::LoadArmy }));
     }
 
     fn act(&mut self, action: BuyAction, at: (i32, i32), game_dir: &Path) -> Next {
@@ -354,16 +348,6 @@ impl ArmyPurchaseState {
         }
     }
 
-    fn pick_file(&mut self, slot: usize, game_dir: &Path) {
-        let Some(files) = &mut self.shop.files else { return };
-        if files.dialog.is_save {
-            files.naming = Some((slot, String::new()));
-            return;
-        }
-        self.shop.files = None;
-        self.shop.notice = self.load_army_slot(game_dir, slot).err();
-    }
-
     pub fn click(&mut self, x: i32, y: i32, game_dir: &Path) -> Next {
         if self.shop.leaves.is_some() {
             return Next::Stay;
@@ -375,15 +359,14 @@ impl ArmyPurchaseState {
             self.close_card();
             return Next::Stay;
         }
-        if let Some(files) = &self.shop.files {
-            // Not while a name is being typed.
-            match hit_test_save_load(x, y).filter(|_| files.naming.is_none()) {
-                Some(SaveLoadHit::Slot(slot)) => self.pick_file(slot, game_dir),
-                Some(SaveLoadHit::Cancel) => {
+        if let Some(files) = &mut self.shop.files {
+            match files.click(x, y, Instant::now()) {
+                Picked::Nothing => {}
+                Picked::Button => return Next::Click,
+                Picked::Slot(slot) => {
                     self.shop.files = None;
-                    return Next::Click;
+                    self.shop.notice = self.load_army_slot(game_dir, slot).err();
                 }
-                None => {}
             }
             return Next::Stay;
         }
@@ -411,36 +394,17 @@ impl ArmyPurchaseState {
     }
 
     pub fn is_typing(&self) -> bool {
-        self.shop.files.as_ref().is_some_and(|files| files.naming.is_some())
+        self.shop.files.as_ref().is_some_and(|files| files.is_typing())
     }
 
     /// Types into the name of an army (`0x46758`). Enter saves it, Escape does not.
     pub fn type_name(&mut self, text: &str, game_dir: &Path) {
         let Some(files) = &mut self.shop.files else { return };
-        let Some((slot, name)) = &mut files.naming else { return };
-        for c in text.chars().map(|c| c.to_ascii_uppercase()) {
-            match c {
-                '\r' | '\n' => {
-                    let (slot, name) = (*slot, std::mem::take(name));
-                    if !name.is_empty() {
-                        files.dialog.update_slot_name(game_dir, slot, &name);
-                    }
-                    self.shop.files = None;
-                    if !self.save_army_slot(game_dir, slot) {
-                        self.shop.notice = Some(Notice::NotSaved);
-                    }
-                    return;
-                }
-                '\u{1b}' => {
-                    files.naming = None;
-                    return;
-                }
-                '\u{8}' => {
-                    name.pop();
-                }
-                'A'..='Z' | '0'..='9' | '&' | '-' | '=' | ' ' if name.len() < 13 => name.push(c),
-                _ => {}
-            }
+        let Some((slot, name)) = files.type_name(text) else { return };
+        files.name_slot(game_dir, slot, &name);
+        self.shop.files = None;
+        if !self.save_army_slot(game_dir, slot) {
+            self.shop.notice = Some(Notice::NotSaved);
         }
     }
 
@@ -506,6 +470,13 @@ impl ArmyPurchaseState {
         }
         if shop.card.as_ref().is_some_and(|card| card.closes || steps(card.since, now, ZOOM) <= 10) {
             return Some(ZOOM);
+        }
+        if shop.files.as_ref().is_some_and(|files| files.has_left(now)) {
+            shop.files = None;
+            return Some(Duration::ZERO);
+        }
+        if let Some(wait) = shop.files.as_ref().and_then(Files::wait) {
+            return Some(wait);
         }
         if shop.leaves.is_some() {
             return Some(DOOR / 4);
@@ -604,14 +575,7 @@ impl ArmyPurchaseState {
 
     pub fn render(&self, fb: &mut Framebuffer, now: Instant) {
         if let Some(files) = &self.shop.files {
-            files.dialog.render(fb);
-            if let Some((slot, name)) = &files.naming {
-                let (x, y) = (if *slot > 4 { 193 } else { 74 }, 63 + 18 * (*slot as i32 % 5));
-                fb.fill_rect(x, y, 65, 6, 0);
-                draw_og_text(fb, x, y, 0, name);
-                // Ours: a mark where one types.
-                fb.fill_rect(x + 4 * name.len() as i32, y + 4, 3, 1, 0x00FFD700);
-            }
+            files.render(fb);
             return;
         }
         fb.clear(0);
@@ -834,7 +798,7 @@ mod tests {
     #[test]
     fn an_army_is_given_a_name() {
         let (to, mut shop) = (scratch("name"), shop());
-        shop.shop.files = Some(Files { dialog: SaveLoadDialogState::load_army(&game_dir(), true), naming: None });
+        shop.shop.files = Some(Files::load(&game_dir(), Kind::SaveArmy));
         picture(&shop, Instant::now(), "files");
         // The sixth, at the top of the second column.
         shop.click(200, 64, &to);
@@ -843,7 +807,8 @@ mod tests {
         picture(&shop, Instant::now(), "naming");
         shop.type_name("\r", &to);
         assert!(!shop.is_typing() && to.join("SLOT5.ARM").exists());
-        assert_eq!(SaveLoadDialogState::load_army(&to, false).slot_names[5], "MY ARMY 2");
+        let names = dl_assets::save::SlotNames::parse(&std::fs::read(to.join("SAVES.ARM")).unwrap()).unwrap();
+        assert_eq!(names.names[5], "MY ARMY 2");
         std::fs::remove_dir_all(to).unwrap();
     }
 }
