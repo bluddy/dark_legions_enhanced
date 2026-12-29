@@ -145,7 +145,7 @@ pub struct AudioEngine {
     handle: OutputStreamHandle,
     sounds: HashMap<String, RawPcmSound>,
     /// The last sound started by [`Self::play_unless_playing`], by name.
-    lasting: RefCell<HashMap<String, Sink>>,
+    lasting: RefCell<HashMap<(usize, String), Sink>>,
     soundfont: Option<Arc<SoundFont>>,
     fm_banks: Option<Arc<Banks>>,
     music_sink: Option<Sink>,
@@ -276,20 +276,23 @@ impl AudioEngine {
         }
     }
 
-    /// Plays a sound unless the last one started this way is still going (`0x55F00`).
-    pub fn play_unless_playing(&self, name: &str) {
+    /// Plays a fighter's sound unless its last one of the same name is still going (`0x55F00`).
+    /// Says whether it did.
+    pub fn play_unless_playing(&self, side: usize, name: &str) -> bool {
         let mut lasting = self.lasting.borrow_mut();
-        if lasting.get(name).is_some_and(|sink| !sink.empty()) {
-            return;
+        let key = (side, name.to_string());
+        if lasting.get(&key).is_some_and(|sink| !sink.empty()) {
+            return false;
         }
         let Some(pcm) = self.sounds.get(&name.to_ascii_uppercase()) else {
-            return;
+            return true;
         };
         if let Ok(sink) = Sink::try_new(&self.handle) {
             sink.set_volume(self.sfx_volume);
             sink.append(SamplesBuffer::new(1, pcm.sample_rate, pcm.to_f32_samples()));
-            lasting.insert(name.to_string(), sink);
+            lasting.insert(key, sink);
         }
+        true
     }
 
     /// Goes on to the next song, for the board (`0x53388`) or a fight (`0x534F0`).

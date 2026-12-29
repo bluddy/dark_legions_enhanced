@@ -13,6 +13,7 @@ mod debug_fight;
 mod debug_link;
 mod editor;
 pub mod fm;
+mod fight_sounds;
 mod files;
 mod font;
 pub mod jukebox;
@@ -253,6 +254,8 @@ struct PlayingState {
     battle_seq: u32,
     /// Attacks of each player pressed and not yet consumed by a tick.
     battle_presses: [[bool; keys::MAX_ATTACKS]; 2],
+    /// Which of its sounds each fighter makes next.
+    sound_turns: fight_sounds::Turns,
     /// The army this machine plays in a network game.
     local_player: Option<usize>,
     battle_computer: [bool; 2],
@@ -737,6 +740,7 @@ impl PlayingState {
             rollback: None,
             battle_seq: 0,
             battle_presses: Default::default(),
+            sound_turns: Default::default(),
             local_player,
             battle_computer: [false; 2],
             battle_attacker_id: 0,
@@ -1617,24 +1621,17 @@ impl PlayingState {
     }
 
     /// Plays the sounds the fighters' handlers asked for this frame.
-    fn play_battle_cues(&self) {
+    fn play_battle_cues(&mut self) {
         use dl_sim::fighter::cue;
         use dl_sim::demon::DEMON;
         use dl_sim::fire::FIRE;
-        use dl_sim::orc::ORC;
-        use dl_sim::berserker::BERSERKER;
-        use dl_sim::phantom::PHANTOM;
-        use dl_sim::seer::SEER;
-        use dl_sim::templar::TEMPLAR;
         use dl_sim::thief::THIEF;
-        use dl_sim::troll::TROLL;
         use dl_sim::vampire::VAMPIRE;
         use dl_sim::water::WATER;
-        use dl_sim::wraith::WRAITH;
         let Some(audio) = &self.audio else {
             return;
         };
-        for c in [&self.battle.c0, &self.battle.c1] {
+        for (side, c) in [&self.battle.c0, &self.battle.c1].into_iter().enumerate() {
             let ct = c.char_type;
             for (bit, name) in [
                 (
@@ -1663,28 +1660,6 @@ impl PlayingState {
                 ),
                 (cue::WARP, "ACT12.RAW".to_string()),
                 (cue::BURST_FREEZE, "ACT03.RAW".to_string()),
-                (
-                    cue::STRIKE,
-                    if ct == ORC || ct == BERSERKER || ct == TEMPLAR {
-                        format!("SWORD{}.RAW", 3 - self.battle.tick % 3)
-                    } else if ct == PHANTOM || ct == DEMON {
-                        if self.battle.tick % 3 == 1 { "RIP1.RAW" } else { "RIP2.RAW" }.to_string()
-                    } else if ct == TROLL || ct == SEER {
-                        if self.battle.tick % 3 == 1 { "TRLHIT1.RAW" } else { "TRLHIT2.RAW" }.to_string()
-                    } else if ct == WATER {
-                        // One of its three slots is empty.
-                        ["", "WATERS.RAW", "WATERRH.RAW"][self.battle.tick as usize % 3].to_string()
-                    } else if ct == VAMPIRE {
-                        "VAMS.RAW".to_string()
-                    } else if ct == WRAITH {
-                        "CHR131.RAW".to_string()
-                    } else if ct == 2 || ct == THIEF {
-                        // The Conjurer strikes in silence (`0x55F00`); the Thief's slot is empty.
-                        String::new()
-                    } else {
-                        format!("GRU{ct}0.RAW")
-                    },
-                ),
                 (cue::CHARGE, if ct == WATER { "WATER.RAW" } else { "OCHAR.RAW" }.to_string()),
                 (cue::SWISH, if ct == THIEF { "THESP.RAW" } else { "SWMISS.RAW" }.to_string()),
                 (cue::SLAM, "TRLHIT1.RAW".to_string()),
@@ -1697,18 +1672,18 @@ impl PlayingState {
                 (cue::STAB, "STAB.RAW".to_string()),
                 (cue::CRASH, "WATERRH.RAW".to_string()),
                 (cue::PARRY, format!("SWORD{}.RAW", 3 - self.battle.tick % 3)),
-                (cue::HURT, format!("GRU{ct}{}.RAW", self.battle.tick % 3)),
                 (cue::DEATH, "SPEC141.RAW".to_string()),
                 (cue::DEATH, format!("DGRU{ct}.RAW")),
             ] {
-                if c.act.cues & bit != 0 && !name.is_empty() {
-                    if bit == cue::STRIKE && ct == VAMPIRE {
-                        // Its tongue touches every frame.
-                        audio.play_unless_playing(&name);
-                    } else {
-                        audio.play(&name);
-                    }
+                if c.act.cues & bit != 0 {
+                    audio.play(&name);
                 }
+            }
+            if c.act.cues & cue::STRIKE != 0 {
+                self.sound_turns.blow(side, ct as u16, |name| audio.play_unless_playing(side, name));
+            }
+            if c.act.cues & cue::HURT != 0 {
+                self.sound_turns.cry(side, ct as u16, |name| audio.play_unless_playing(side, name));
             }
         }
     }
