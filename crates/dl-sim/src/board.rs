@@ -131,6 +131,19 @@ impl StrategicBoard {
         let empty = [0u8; PLAYER_UNITS_SIZE];
         let p0 = PlayerUnits::from_bytes(&empty)?;
         let p1 = PlayerUnits::from_bytes(&empty)?;
+        // The trees and rocks: an object of kind `t` is the thing numbered `t + 89`, nobody's
+        // (`0x436F4`, which takes a `0` for a `1`). None stands on water or on another (`0x5679C`).
+        let mut neutral_objects: Vec<(u16, u16, u8)> = Vec::new();
+        for o in &map.objects {
+            let inside = (0..map.width as i32).contains(&o.x.into()) && (0..map.height as i32).contains(&o.y.into());
+            let (x, y) = (o.x as u16, o.y as u16);
+            if inside
+                && crate::movement::terrain_class(map.terrain[x as usize * BOARD_DIM + y as usize]) != 3
+                && !neutral_objects.iter().any(|&(ox, oy, _)| (ox, oy) == (x, y))
+            {
+                neutral_objects.push((x, y, (o.obj_type.max(1) + 89) as u8));
+            }
+        }
         Ok(Self {
             width: map.width,
             height: map.height,
@@ -138,14 +151,7 @@ impl StrategicBoard {
             terrain: map.terrain.clone(),
             traps: vec![0u8; BOARD_CELLS],
             players: [p0, p1],
-            // The trees and rocks: an object of kind `t` is the thing numbered `t + 89`, nobody's
-            // (`map_read_0` `0x436F4`, which takes a `0` for a `1`).
-            neutral_objects: map
-                .objects
-                .iter()
-                .filter(|o| (0..map.width as i32).contains(&o.x.into()) && (0..map.height as i32).contains(&o.y.into()))
-                .map(|o| (o.x as u16, o.y as u16, (o.obj_type.max(1) + 89) as u8))
-                .collect(),
+            neutral_objects,
             orb_alive: [0, 0],
             active_player: 0,
             time_of_day: 0,
@@ -293,6 +299,16 @@ impl StrategicBoard {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn no_scenery_stands_on_water() {
+        let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game/MAPS");
+        for (name, left_out) in [("LARGE01.MAP", 4), ("MEDIUM04.MAP", 1), ("TINY01.MAP", 0)] {
+            let map = StrategicMap::parse(&std::fs::read(maps.join(name)).unwrap()).unwrap();
+            let board = StrategicBoard::from_map(&map).unwrap();
+            assert_eq!(map.objects.len() - board.neutral_objects.len(), left_out, "{name}");
+        }
+    }
 
     #[test]
     fn load_board_from_real_qgm_saves() {
