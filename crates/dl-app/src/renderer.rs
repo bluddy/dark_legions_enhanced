@@ -1,7 +1,7 @@
 //! Strategic-board (`DD-3` high-res) and battle-arena (`320x200`) software renderers.
 
 use crate::battle_camera::{Window, ARENA, VIEW};
-use crate::board_fx::{compare_draw_order, BoardDrawObject, BoardDrawQueue};
+use crate::board_fx::{compare_draw_order, draw_layer, BoardDrawObject, BoardDrawQueue};
 use crate::board_show::Puppet;
 use crate::og_ui::{LockInput, LOCK_SYMBOLS};
 use crate::sprites::{DecodedSprite, SpriteAtlas};
@@ -258,11 +258,16 @@ pub const OG_UNIT_X: [i32; 49] = [
     32, 75, 118, 160, 202, 245, 288,
 ];
 
-/// Exact `word_9618C` (14 `screen_y` bottom-center anchors for P0/P1) from `board_render_viewport_units_sorted` (`0x18E4C`).
-pub const OG_UNIT_Y: [[i32; 7]; 2] = [
+/// Exact `word_9618C` (14 `screen_y` bottom-center anchors for P0/P1) from `board_render_viewport_units_sorted`
+/// (`0x18E4C`), and `word_9617E` for [`SCENERY`].
+pub const OG_UNIT_Y: [[i32; 7]; 3] = [
     [65, 80, 97, 116, 137, 161, 188],
     [59, 74, 91, 110, 131, 155, 182],
+    [62, 77, 94, 113, 134, 158, 185],
 ];
+
+/// Trees and rocks, as the owner of something on the board.
+pub const SCENERY: usize = 2;
 
 /// Exact `0x97628` (49 `screen_x` anchors) from `board_draw_unit_outline` (`0x32FDC`).
 #[rustfmt::skip]
@@ -279,7 +284,70 @@ const OG_OUTLN_X: [i32; 49] = [
 /// Exact `0x9768A` (7 `screen_y` anchors) from `board_draw_unit_outline` (`0x32FDC`).
 const OG_OUTLN_Y: [i32; 7] = [64, 80, 98, 118, 140, 165, 188];
 
-/// Draws the OG perspective tile outline from `OUTLN.DAC`/`OUTLN.DMC` (`board_draw_unit_outline` `0x32FDC`).
+/// Half the width of the ground on each line of the 7x7 view (`0x95D78`).
+#[rustfmt::skip]
+const OG_HALF_WIDTH: [usize; 143] = [
+    105, 106, 106, 106, 107, 107, 107, 108, 108, 108, 109, 109, 109, 110, 110, 110, 111, 111, 111, 112,
+    112, 112, 113, 113, 113, 114, 114, 114, 115, 115, 116, 116, 116, 117, 117, 117, 118, 118, 118, 119,
+    119, 119, 120, 120, 120, 121, 121, 121, 122, 122, 122, 123, 123, 123, 124, 124, 124, 125, 125, 125,
+    126, 126, 126, 127, 127, 128, 128, 128, 129, 129, 129, 130, 130, 130, 131, 131, 131, 132, 132, 132,
+    133, 133, 133, 134, 134, 134, 135, 135, 135, 136, 136, 136, 137, 137, 137, 138, 138, 139, 139, 139,
+    140, 140, 140, 141, 141, 141, 142, 142, 142, 143, 143, 143, 144, 144, 144, 145, 145, 145, 146, 146,
+    146, 147, 147, 147, 148, 148, 148, 149, 149, 150, 150, 150, 151, 151, 151, 152, 152, 152, 153, 153,
+    153, 154, 154,
+];
+
+/// Where each pixel of the 7x7 view's ground comes from in its row of seven tiles, laid flat: the
+/// column of 308 and the line of 28. The original leaves out columns and lines as it goes, from
+/// both sides to the middle (`0x34BF8`, `0x351AC`, `0x35250`).
+fn og_ground() -> &'static [Option<(u16, u8)>] {
+    static GROUND: std::sync::OnceLock<Vec<Option<(u16, u8)>>> = std::sync::OnceLock::new();
+    GROUND.get_or_init(|| {
+        let mut ground = vec![None; 320 * 200];
+        let mut start = 0;
+        for (row, height) in [14, 16, 18, 20, 22, 25, 28].into_iter().enumerate() {
+            let mut y = OG_3D_ROW_Y[row] as usize;
+            let mut left_over = 0;
+            let mut widths = OG_HALF_WIDTH[start..].iter();
+            for line in 0..28u8 {
+                if left_over > 1000 {
+                    left_over -= 1000;
+                } else if let Some(&half) = widths.next() {
+                    let line_at = &mut ground[y * 320..][..320];
+                    for (column, x) in kept(half + 3, 157, 155).zip(160 - half..) {
+                        line_at[x] = Some((column, line));
+                    }
+                    for (column, x) in kept(half, 154, 154).zip((0..=half + 159).rev()) {
+                        line_at[x] = Some((307 - column, line));
+                    }
+                    y += 1;
+                }
+                left_over += 1000 - 1000 * height / 28;
+            }
+            // A row can come out a line too long. The next one covers it.
+            start += height;
+        }
+        ground
+    })
+}
+
+/// The columns that are kept, counted from the side, to fit `whole` into `width`.
+fn kept(width: usize, whole: usize, count: u16) -> impl Iterator<Item = u16> {
+    let step = 1000usize.saturating_sub(1000 * width / whole);
+    let mut left_over = 0;
+    (0..count).filter(move |&column| {
+        if column == 0 {
+            return true;
+        }
+        let keep = left_over <= 1000;
+        if !keep {
+            left_over -= 1000;
+        }
+        left_over += step;
+        keep
+    })
+}
+
 /// The colour of the lines of the wide view's grid, as in the original's picture of its own.
 const GRID_COLOUR: u32 = 0x005A_4630;
 
@@ -330,6 +398,7 @@ fn draw_tile_outline(
     true
 }
 
+/// Draws the OG perspective tile outline from `OUTLN.DAC`/`OUTLN.DMC` (`board_draw_unit_outline` `0x32FDC`).
 fn draw_og_tile_outline(
     fb: &mut Framebuffer,
     atlas: Option<&SpriteAtlas>,
@@ -446,7 +515,7 @@ pub fn og_3d_pick_unit_tile(
             let owner = if occ <= 100 { 0usize } else { 1usize };
             let slot = if occ <= 100 { (occ - 1) as usize } else { (occ - 101) as usize };
             let is_rock = board.unit_at(tx as usize, ty as usize).is_some_and(|unit| unit.is_rock());
-            let (anchor_x, anchor_y) = geo.anchor(dx, dy, if is_rock { 0 } else { owner });
+            let (anchor_x, anchor_y) = geo.anchor(dx, dy, if is_rock { SCENERY } else { owner });
             let hit = if let (Some(a), Some(unit)) = (
                 atlas,
                 board.players.get(owner).and_then(|p| p.units.get(slot)),
@@ -476,7 +545,7 @@ pub fn og_3d_pick_unit_tile(
 }
 
 /// The owner of an actor in a show, among those of units.
-const PUPPET: u16 = 3;
+const PUPPET: u16 = crate::board_fx::ACTING;
 
 /// Draws a picture turned clockwise about its hotspot.
 fn draw_turned(fb: &mut Framebuffer, s: &DecodedSprite, x: i32, y: i32, turned: f32, palette: &Palette) {
@@ -506,6 +575,23 @@ pub fn shake(fb: &mut Framebuffer, dx: i32, dy: i32) {
         let (x, y) = ((i % fb.width) as i32 - dx, (i / fb.width) as i32 - dy);
         let inside = (0..fb.width as i32).contains(&x) && (0..fb.height as i32).contains(&y);
         *pixel = if inside { from[y as usize * fb.width + x as usize] } else { 0 };
+    }
+}
+
+/// Puts part of another picture of the same size over this one, `part` of `whole`, dot by dot in
+/// the original's order (`0x3EFAC`).
+pub fn dissolve(fb: &mut Framebuffer, into: &Framebuffer, part: u32, whole: u32) {
+    let mut gone = vec![false; 1 << 16];
+    let mut dot = 1usize;
+    for _ in 0..(1u32 << 16) * part / whole {
+        gone[dot] = true;
+        dot = dot >> 1 ^ if dot & 1 == 1 { 0xB400 } else { 0 };
+    }
+    let width = fb.width;
+    for (i, (pixel, new)) in fb.pixels.iter_mut().zip(&into.pixels).enumerate() {
+        if gone[(i / width % 200) * 320 + i % width % 320] {
+            *pixel = *new;
+        }
     }
 }
 
@@ -700,17 +786,24 @@ pub fn render_strategic_og_7x7(
         let row_h = (y1 - y0).max(1);
         for py in y0..y1 {
             let (left, right) = geo.span(py);
-            let (x_left, x_right) = (left.round() as i32, right.round() as i32);
+            let (x_left, x_right) = if n == 7 { (0, 320) } else { (left.round() as i32, right.round() as i32) };
             let span = (x_right - x_left).max(1);
             let sy_tile = (((py - y0) * 28) / row_h).clamp(0, 27) as usize;
             for px in x_left..x_right {
                 if px < 0 || px >= fb.width as i32 || py < 0 || py >= fb.height as i32 {
                     continue;
                 }
+                let exact = if n == 7 {
+                    let Some((column, line)) = og_ground()[(py * 320 + px) as usize] else { continue };
+                    Some((i32::from(column) / 44, usize::from(column) % 44, usize::from(line)))
+                } else {
+                    None
+                };
                 let u = (px - x_left) as f32 / span as f32;
                 let across = u * n as f32;
                 let dx = across.floor().clamp(0.0, (n - 1) as f32) as i32;
                 let sx_tile = (((across - dx as f32) * 44.0).floor() as i32).clamp(0, 43) as usize;
+                let (dx, sx_tile, sy_tile) = exact.unwrap_or((dx, sx_tile, sy_tile));
                 let tx = cam_x + dx;
                 let ty = cam_y + dy as i32;
                 if tx < 0 || ty < 0 || tx >= board.width as i32 || ty >= board.height as i32 {
@@ -805,14 +898,14 @@ pub fn render_strategic_og_7x7(
                 let owner = if occ <= 100 { 0usize } else { 1usize };
                 // A Troll that is a rock stands where rocks stand (`0x1D970`).
                 let is_rock = board.unit_at(ux, uy).is_some_and(|unit| unit.is_rock());
-                let (sx, sy) = geo.anchor(dx, dy as i32, if is_rock { 0 } else { owner });
+                let (sx, sy) = geo.anchor(dx, dy as i32, if is_rock { SCENERY } else { owner });
                 queue.add_if_visible(
                     &vis,
                     BoardDrawObject {
                         sprite_id: occ,
                         screen_x: sx as i16,
                         screen_y: sy as i16,
-                        kind: 1,
+                        kind: draw_layer(board.unit_at(ux, uy).map_or(0, |unit| unit.char_type())),
                         owner: owner as u16,
                         board_x: tx as i16,
                         board_y: ty as i16,
@@ -828,13 +921,13 @@ pub fn render_strategic_og_7x7(
     for &(nx, ny, nct) in &board.neutral_objects {
         let (dx, dy) = (nx as i32 - cam_x, ny as i32 - cam_y);
         if (0..n).contains(&dx) && (0..n).contains(&dy) {
-            let (sx, sy) = geo.anchor(dx, dy, 0);
+            let (sx, sy) = geo.anchor(dx, dy, SCENERY);
             queue.objects.push(BoardDrawObject {
                 sprite_id: nct.into(),
                 screen_x: sx as i16,
                 screen_y: sy as i16,
-                kind: 0,
-                owner: 2,
+                kind: draw_layer(nct),
+                owner: SCENERY as u16,
                 board_x: nx as i16,
                 board_y: ny as i16,
                 is_raw: false,
@@ -847,7 +940,7 @@ pub fn render_strategic_og_7x7(
             sprite_id: i as u16,
             screen_x: puppet.x as i16,
             screen_y: puppet.feet as i16,
-            kind: 2 + i as u16,
+            kind: i as u16,
             owner: PUPPET,
             board_x: -1,
             board_y: puppet.row,
@@ -1590,6 +1683,32 @@ mod tests {
     use crate::viewport::{BATTLE_HEIGHT, BATTLE_WIDTH};
     use dl_assets::save::SavedGame;
     use std::path::Path;
+
+    /// The table's lines are all used, and the tiles meet where the original's do.
+    #[test]
+    fn the_ground_is_laid_out_as_in_the_original() {
+        let ground = og_ground();
+        let line = |y: usize| -> Vec<(usize, u16)> {
+            (0..320).filter_map(|x| ground[y * 320 + x].map(|(column, _)| (x, column))).collect()
+        };
+        assert_eq!((line(51).len(), line(52).len(), line(187).len(), line(194).len(), line(195).len()), (0, 210, 304, 308, 0));
+        assert_eq!((line(52)[0], *line(52).last().unwrap()), ((55, 0), (264, 307)));
+        assert_eq!(ground[187 * 320 + 160].unwrap().1, 20);
+        for y in 52..195 {
+            let line = line(y);
+            assert!(line.windows(2).all(|w| w[0].0 + 1 == w[1].0 && w[0].1 < w[1].1), "{y}");
+        }
+    }
+
+    #[test]
+    fn a_picture_dissolves_into_the_next() {
+        let (mut fb, mut next) = (Framebuffer::new(ViewMode::Battle), Framebuffer::new(ViewMode::Battle));
+        fb.clear(1);
+        next.clear(2);
+        dissolve(&mut fb, &next, 1, 2);
+        let new = fb.pixels.iter().filter(|&&pixel| pixel == 2).count() * 100 / fb.pixels.len();
+        assert!((45..55).contains(&new), "{new}");
+    }
 
     #[test]
     fn ones_own_trap_is_drawn_on_the_ground_and_nobody_elses() {

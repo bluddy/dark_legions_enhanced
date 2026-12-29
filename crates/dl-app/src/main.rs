@@ -4328,6 +4328,24 @@ fn main() {
                                         &[],
                                         false,
                                     );
+                                    if shot.dissolved > 0 {
+                                        let mut after = f.clone();
+                                        render_strategic_og_7x7(
+                                            &mut after,
+                                            &shot.scene,
+                                            p.atlas.as_ref(),
+                                            shot.cam.0,
+                                            shot.cam.1,
+                                            shot.viewer,
+                                            None,
+                                            &[],
+                                            p.show_grid,
+                                            &[],
+                                            &[],
+                                            false,
+                                        );
+                                        renderer::dissolve(&mut f, &after, shot.dissolved, board_show::DISSOLVED);
+                                    }
                                     if shot.shake > 0 {
                                         let jolt = |n: u32| (n % (2 * shot.shake as u32 + 1)) as i32 - shot.shake;
                                         let roll = dice() / 64;

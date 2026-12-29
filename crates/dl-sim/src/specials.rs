@@ -294,8 +294,27 @@ pub fn execute_illusion_or_conjure(
     Some(new_slot)
 }
 
-/// Executes Fire Elemental Go Nova (`sub_1C674` at `0x1C674`):
-/// removes the caster and applies Fire Trap splash (`25` base dmg) to all units in a `7x7` (`-3..=3`) area.
+/// What each kind of ground looks like burnt (`0x9B1EC`). A `0` does not change, nor does any
+/// past the end.
+#[rustfmt::skip]
+const BURNT: [u8; 127] = [
+    0, 0, 0, 0, 0, 152, 153, 0, 0, 0, 0, 0, 159, 160, 0, 147,
+    0, 148, 149, 166, 167, 0, 161, 0, 0, 157, 173, 174, 162, 0, 0, 0,
+    0, 0, 181, 163, 154, 155, 0, 156, 180, 188, 0, 190, 191, 192, 193, 194,
+    195, 0, 0, 0, 0, 0, 158, 0, 0, 0, 164, 151, 0, 165, 0, 150,
+    0, 171, 0, 0, 0, 0, 168, 169, 177, 0, 0, 0, 0, 175, 176, 0,
+    185, 178, 189, 179, 0, 0, 172, 186, 187, 134, 191, 0, 0, 0, 182, 183,
+    184, 145, 0, 0, 0, 0, 0, 0, 3, 170, 0, 0, 0, 0, 1, 2,
+    64, 91, 0, 0, 0, 0, 117, 137, 143, 0, 0, 0, 0, 0, 140,
+];
+
+/// Whether a nova reaches this far: three tiles in all, not three each way (`0x15F84`).
+fn nova_reaches(dx: i16, dy: i16) -> bool {
+    dx.abs() + dy.abs() <= 3
+}
+
+/// Executes Fire Elemental Go Nova (`sub_1C674` at `0x1C674`): removes the caster, burns the
+/// ground (`0x4F7CC`) and applies Fire Trap splash (`25` base dmg) to all units within three steps.
 /// Returns `Some(winner_player_idx)` if an Orbkeeper was killed.
 pub fn execute_fire_elemental_nova(
     board: &mut StrategicBoard,
@@ -321,7 +340,7 @@ pub fn execute_fire_elemental_nova(
     let h = board.height as i16;
     // Trees around it are left charred (`0x1D598`).
     for (x, y, kind) in &mut board.neutral_objects {
-        if (*x as i16 - cx).abs() <= 3 && (*y as i16 - cy).abs() <= 3 && (90..95).contains(kind) {
+        if nova_reaches(*x as i16 - cx, *y as i16 - cy) && (90..95).contains(kind) {
             *kind += 11;
         }
     }
@@ -332,8 +351,12 @@ pub fn execute_fire_elemental_nova(
         }
         for dy in -3i16..=3 {
             let ny = cy + dy;
-            if ny < 0 || ny >= h {
+            if ny < 0 || ny >= h || !nova_reaches(dx, dy) {
                 continue;
+            }
+            let ground = &mut board.terrain[nx as usize * BOARD_DIM + ny as usize];
+            if let Some(&burnt) = BURNT.get(*ground as usize).filter(|&&burnt| burnt != 0) {
+                *ground = burnt;
             }
             let occ = board.occupancy_at(nx as usize, ny as usize).unwrap_or(0);
             if occ == 0 {
@@ -1108,6 +1131,22 @@ mod tests {
         u.set_frozen_turns(2);
         u.set_char_type(33);
         assert_eq!(u.form(), 3);
+    }
+
+    /// 25 tiles.
+    #[test]
+    fn a_nova_burns_what_is_within_three_steps() {
+        let mut board = board_with_unit(10, 60, 4);
+        let (cx, cy) = (board.players[0].units[0].x(), board.players[0].units[0].y());
+        let (kind, burnt) = (5, BURNT[5]);
+        board.terrain.fill(kind);
+        put(&mut board, 0, 1, 3, (cx + 2, cy + 1));
+        put(&mut board, 0, 2, 3, (cx + 2, cy + 2));
+        let before = board.players[0].units[2].hp();
+        execute_fire_elemental_nova(&mut board, 0, 0);
+        assert_eq!(board.terrain.iter().filter(|&&t| t == burnt).count(), 25);
+        assert!(board.players[0].units[1].hp() < before);
+        assert_eq!(board.players[0].units[2].hp(), before);
     }
 
     #[test]

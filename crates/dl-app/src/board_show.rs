@@ -17,7 +17,7 @@ use dl_sim::board_ext::BoardViewport;
 use dl_sim::unit::Unit;
 
 use crate::board_reels::*;
-use crate::renderer::Shadow;
+use crate::renderer::{Shadow, SCENERY};
 use crate::board_geometry::Geometry;
 use crate::session::{Event, Happening};
 use crate::sprites::{board_sprite_stem, figure_of, load_sheet, portrait_sprite_stem, Sheet};
@@ -83,7 +83,12 @@ pub struct Shot {
     /// How far the screen has gone up to make way for the void, in pixels. At 200 only that is
     /// seen, with the puppets in it.
     pub risen: i32,
+    /// How much of the puppets has dissolved, out of [`DISSOLVED`].
+    pub dissolved: u32,
 }
+
+/// The pictures it takes for the dead to dissolve. The original did it as fast as it could.
+pub const DISSOLVED: u32 = 6;
 
 /// Sheets, loaded when they are first needed.
 pub struct Sheets {
@@ -338,7 +343,18 @@ impl<'a> Stage<'a> {
             noises: Vec::new(),
             shake: self.shake,
             risen: 0,
+            dissolved: 0,
         });
+    }
+
+    /// What is left of somebody who burnt, froze or shattered dissolves (`0x34BF8`, `0x3EFAC`).
+    fn dissolve(&mut self) {
+        let Some(last) = self.shots.back() else { return };
+        let puppets = last.puppets.clone();
+        for dissolved in 1..DISSOLVED {
+            self.shoot(puppets.clone(), 3);
+            self.shots.back_mut().unwrap().dissolved = dissolved;
+        }
     }
 
     /// Adds the noise that goes with the last picture.
@@ -773,6 +789,7 @@ impl<'a> Stage<'a> {
                 self.noisy = vec![(cracks, "ICE1.RAW".to_string()), (pieces, "ICE2.RAW".to_string())];
                 self.act(&format!("FD{name}"), &pictures, 6, foe, target, (0, 0));
                 self.noisy.clear();
+                self.dissolve();
             }
         }
     }
@@ -886,6 +903,8 @@ impl<'a> Stage<'a> {
             let (rising, blast) = NOVA[player].split_at(NOVA[player].len() - 4);
             self.act("FIRS", rising, 6, player, from, (0, 0));
             self.sounds.push(special(10, 0));
+            // The ground is burnt before the last of the blast.
+            self.change(|scene| scene.terrain.clone_from(&event.after.terrain));
             self.shake = 3;
             self.act("FIRS", blast, 6, player, from, (0, 0));
             self.shake = 0;
@@ -893,6 +912,7 @@ impl<'a> Stage<'a> {
             self.sounds.push(special(10, 0));
         }
         self.lift(from);
+        self.change(|scene| scene.terrain.clone_from(&event.after.terrain));
         for dy in -3..=3 {
             for dx in -3..=3 {
                 let tile = (from.0 + dx, from.1 + dy);
@@ -930,7 +950,7 @@ impl<'a> Stage<'a> {
             self.look_at(&[tile]);
             self.sounds.push("FIRET.RAW".to_string());
             let count = HOT_ROCK.get(was as usize - 90).copied().unwrap_or(0);
-            self.act(&format!("TR{}B", was - 90), &run(0, count), 4, 0, tile, (0, 0));
+            self.act(&format!("TR{}B", was - 90), &run(0, count), 4, SCENERY, tile, (0, 0));
         }
         self.change(|scene| scene.neutral_objects[place].2 = is);
     }
@@ -961,6 +981,7 @@ impl<'a> Stage<'a> {
         }
         self.act(stem, &[start + 1], 70, player, tile, (0, 0));
         self.act(stem, &run(start + 2, BURN[player][form].saturating_sub(2)), 20, player, tile, (0, 0));
+        self.dissolve();
     }
 
     fn lift_if(&mut self, dies: bool, tile: Tile) {
@@ -1186,6 +1207,9 @@ impl<'a> Stage<'a> {
                 }
                 self.act(&stem, &pictures, 17, player, tile, (0, 0));
                 self.noisy.clear();
+                if dies {
+                    self.dissolve();
+                }
             }
             21 => {
                 self.sounds.push("SLOWT.RAW".to_string());
@@ -1419,6 +1443,22 @@ mod tests {
         assert!(heard(&shots, "SPEC02.RAW") && shots.last().unwrap().scene.players[0].units[0].is_frozen());
         let shots = from_afar(10, GameAction::FireNova { slot: 0 }, 40, "far-nova");
         assert!(heard(&shots, "SPEC100.RAW") && heard(&shots, "FIRET.RAW"));
+    }
+
+    #[test]
+    fn only_the_dead_dissolve() {
+        for dies in [false, true] {
+            let mut session = field(&[(0, 0, (40, 40))]);
+            let before = session.board.clone();
+            session.board.players[0].units[0].set_hp(if dies { 0 } else { 5 });
+            let after = session.board.clone();
+            let what = Happening::Trap { slot: 0, trap_byte: 16 };
+            session.events = Some(vec![Event { player: 0, what, before, after }]);
+            let shots = shots(&mut session, 0);
+            let steps: Vec<u32> = shots.iter().map(|shot| shot.dissolved).filter(|&step| step > 0).collect();
+            assert_eq!(steps, if dies { (1..DISSOLVED).collect() } else { Vec::new() });
+            assert_eq!(shots.last().unwrap().dissolved > 0, dies);
+        }
     }
 
     #[test]

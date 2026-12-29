@@ -60,6 +60,7 @@ These are not switches.
   confirmed. The original stops for a box each time (DD-15).
 - **Coloured names** in the army list: Orb keeper cyan, illusion violet, conjured green,
   wearing a ring white (DD-11).
+- **The fight goes on** while the view zooms; the original stops it (DD-16).
 - **Network play** over TCP instead of modem or serial cable, with rollback in battles
   (DD-2, DD-4).
 - **Map editor:** paint your own maps, or change copies of the original ones, from the launcher.

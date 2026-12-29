@@ -26,17 +26,20 @@ pub struct BoardDrawObject {
 }
 
 /// Isometric painter's-algorithm depth comparator (`board_compare_draw_order` `0x18DBC`).
+///
+/// What stands further down hides what is above it. On one line, trees and rocks are behind the
+/// second player's units and those behind the first's, and then a character's number decides.
 pub fn compare_draw_order(a: &BoardDrawObject, b: &BoardDrawObject) -> Ordering {
-    if b.screen_y != a.screen_y {
-        return a.screen_y.cmp(&b.screen_y);
-    }
-    if a.board_y != b.board_y {
-        return b.board_y.cmp(&a.board_y);
-    }
-    if b.kind != a.kind {
-        return a.kind.cmp(&b.kind);
-    }
-    a.screen_x.cmp(&b.screen_x)
+    let key = |o: &BoardDrawObject| (o.screen_y, o.owner == ACTING, std::cmp::Reverse(o.owner), o.kind, o.screen_x);
+    key(a).cmp(&key(b))
+}
+
+/// The owner of a figure in the middle of doing something, which is over all else on its line.
+pub const ACTING: u16 = 3;
+
+/// Which of two on the same line is in front, the higher (`0x97306`). A rock is a Troll's equal.
+pub fn draw_layer(char_type: u8) -> u16 {
+    if (95..=100).contains(&char_type) { 7 } else { u16::from(char_type) + 1 }
 }
 
 /// Isometric depth-sorted draw queue (`board_collect_visible_draw_objects` `0x1D970` / `0x25828`).
