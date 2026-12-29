@@ -48,3 +48,4 @@ comments use (`BF-n`).
 | 42 | Board | A frozen unit that was poisoned never thawed. |
 | 43 | Orders | A unit that could get no closer to its goal paced to and fro and wasted its moves. |
 | 44 | Insanity trap | Its victim could be sent somewhere it could never reach, and so stay insane for good. |
+| 45 | Saving | A game saved without a name went into a slot still called empty, and could not be loaded. Armies looked lost the same way. |

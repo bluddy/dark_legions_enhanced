@@ -192,10 +192,11 @@ impl Files {
 
     /// Writes down the name of a slot. Without one it keeps the name that it had.
     pub fn name_slot(&mut self, game_dir: &Path, slot: usize, name: &str) {
-        // Ours: a game always gets some name, as one in an "empty" slot could not be loaded.
+        // What is saved never counts as empty (BF-45).
+        let what = if self.kind == Kind::SaveArmy { "ARMY" } else { "GAME" };
         let name = match name.trim() {
-            "" if self.kind == Kind::SaveGame && self.names[slot] == EMPTY => format!("GAME {}", slot + 1),
-            "" => return,
+            "" | EMPTY if self.names[slot] == EMPTY => format!("{what} {}", slot + 1),
+            "" | EMPTY => return,
             _ => name.to_string(),
         };
         let mut table = read_names(game_dir, self.kind);

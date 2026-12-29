@@ -401,10 +401,11 @@ impl ArmyPurchaseState {
     pub fn type_name(&mut self, text: &str, game_dir: &Path) {
         let Some(files) = &mut self.shop.files else { return };
         let Some((slot, name)) = files.type_name(text) else { return };
-        files.name_slot(game_dir, slot, &name);
-        self.shop.files = None;
+        let files = self.shop.files.take();
         if !self.save_army_slot(game_dir, slot) {
             self.shop.notice = Some(Notice::NotSaved);
+        } else if let Some(mut files) = files {
+            files.name_slot(game_dir, slot, &name);
         }
     }
 
@@ -807,8 +808,14 @@ mod tests {
         picture(&shop, Instant::now(), "naming");
         shop.type_name("\r", &to);
         assert!(!shop.is_typing() && to.join("SLOT5.ARM").exists());
+        // One without a name gets one, in a slot that had none.
+        for (typed, x) in [("\r", 74), ("\r", 200)] {
+            shop.shop.files = Some(Files::load(&to, Kind::SaveArmy));
+            shop.click(x, 64, &to);
+            shop.type_name(typed, &to);
+        }
         let names = dl_assets::save::SlotNames::parse(&std::fs::read(to.join("SAVES.ARM")).unwrap()).unwrap();
-        assert_eq!(names.names[5], "MY ARMY 2");
+        assert_eq!((names.names[5].as_str(), names.names[0].as_str()), ("MY ARMY 2", "ARMY 1"));
         std::fs::remove_dir_all(to).unwrap();
     }
 }
