@@ -42,3 +42,7 @@ comments use (`BF-n`).
 | 36 | Music | One of the four board pieces was never played; another played twice in its place. |
 | 37 | Conjurer, Illusionist | Calling a creature onto an enemy's trap did nothing, which gave the trap away. Now it goes off under the creature. |
 | 38 | Computer | It never called a creature onto a trap, not even one it could not know of. |
+| 39 | Vampire | Killed while frozen, it left its zombies standing. |
+| 40 | Illusionist | When he could not keep up one illusion, the next creature cost nothing that turn. |
+| 41 | Vampire | Losing a zombie was sometimes not counted, which left it healing too much, or a conjured one free to keep. |
+| 42 | Board | A frozen unit that was poisoned never thawed. |

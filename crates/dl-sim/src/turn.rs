@@ -89,17 +89,19 @@ pub fn recover_units(board: &mut StrategicBoard, illusions: &mut IllusionTracker
 
 /// One turn of poison, frost or recovery. Returns the life that is left.
 pub fn recover_unit(unit: &mut Unit) -> u8 {
-    // Poison (`0x3BCDA`) keeps the frozen from thawing, too.
+    // Poison (`0x3BCDA`) stops all recovery. In the original it also kept the frozen from thawing
+    // for as long as it lasted (BF-42).
     let poison = unit.upkeep_damage();
     if poison != 0 {
         unit.set_hp(unit.hp().saturating_sub(poison));
-    } else if unit.is_frozen() {
+    }
+    if unit.is_frozen() {
         // `0x3BCFD`
         if unit.frozen_turns() == 1 {
             unit.set_char_type(unit.char_type().saturating_sub(FROZEN_CHAR_TYPE_OFFSET));
         }
         unit.set_frozen_turns(unit.frozen_turns() - 1);
-    } else {
+    } else if poison == 0 {
         // `0x3BD1A`: neither rocks nor conjured creatures (`2`) heal. The latter have paid already.
         let rock = unit.true_type() == CHAR_TYPE_TROLL && unit.char_type() != CHAR_TYPE_TROLL;
         if !rock && unit.state_flag_15() != 2 {
@@ -424,6 +426,17 @@ mod tests {
             board.players[0].units[slot] = unit;
         }
         board
+    }
+
+    #[test]
+    fn the_poisoned_thaw_too() {
+        let mut unit = make_unit(33, 20, 50, 2, 4);
+        unit.set_frozen_turns(2);
+        unit.raw[0x0D] = 1;
+        assert_eq!((recover_unit(&mut unit), unit.frozen_turns(), unit.char_type()), (19, 1, 33));
+        assert_eq!((recover_unit(&mut unit), unit.frozen_turns(), unit.char_type()), (18, 0, 3));
+        // It still does not heal.
+        assert_eq!(recover_unit(&mut unit), 17);
     }
 
     #[test]
