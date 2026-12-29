@@ -1,14 +1,17 @@
 //! Turn-start upkeep, HP regeneration, movement calculation, and Templar healing aura.
 //!
 //! Ported from `DL.EXE`:
+//! - `0x3C484`: what illusions and conjured creatures cost each turn
 //! - `sub_3BC44` (`0x3BC44`): per-unit upkeep, freeze countdown, and HP regeneration
 //! - `sub_352FC` (`0x352FC`): turn-start movement points reset & wounded (<20% HP) halving
 //! - `sub_3CDC4` (`0x3CDC4`) + `sub_3CE24` (`0x3CE24`): Templar 5x5 healing aura
 
 use crate::board::StrategicBoard;
-use crate::movement::remove_unit;
+use crate::board_ext::area_banish_or_kill_petrified;
+use crate::movement::{decode_unit_id, remove_unit};
+use crate::specials::{IllusionTracker, ILLUSION_COST};
 use crate::templates::CHAR_TEMPLATES;
-use crate::unit::{PlayerUnits, Unit};
+use crate::unit::Unit;
 
 /// Character type ID for Templar (`sub_3CDC4` checks `char_type == 8`).
 const CHAR_TYPE_TEMPLAR: u8 = 8;
@@ -16,51 +19,94 @@ const CHAR_TYPE_TROLL: u8 = 6;
 /// Offset added to `char_type` while a unit is frozen (`sub_3BC44` subtracts `0x1E = 30` on thaw).
 const FROZEN_CHAR_TYPE_OFFSET: u8 = 30;
 
-/// Applies one turn of upkeep, freeze countdown, and HP regeneration to all active units
-/// in `player_units` (`sub_3BC44` at `0x3BC44`).
-///
-/// Returns the 0-based indices of units whose HP reached `0` and should be removed.
-pub fn apply_unit_upkeep_and_regen(player_units: &mut PlayerUnits) -> Vec<usize> {
-    let mut dead_slots = Vec::new();
-
-    for (slot, unit) in player_units.units.iter_mut().enumerate().take(100) {
-        if unit.is_empty() {
+/// Makes a player pay for the creatures made by magic (`0x3C484`): an Illusionist a fifth of what
+/// each illusion cost to make, and a conjured creature a tenth of the life it started with. Those
+/// that cannot be paid for vanish. Nobody pays for the frozen.
+pub fn pay_for_creatures(board: &mut StrategicBoard, illusions: &IllusionTracker, player: usize) {
+    for &(maker, illusion) in &illusions.entries {
+        let (Some((owner, maker)), Some((_, made))) = (decode_unit_id(maker), decode_unit_id(illusion)) else { continue };
+        let units = &mut board.players[owner].units;
+        if owner != player || !units[made].is_illusion() || units[made].is_frozen() {
             continue;
         }
-
-        // `sub_3BC44` at `0x3BCDA`: upkeep/curse damage byte at Unit+0x0D.
-        let upkeep_dmg = unit.upkeep_damage();
-        if upkeep_dmg != 0 {
-            unit.set_hp(unit.hp().saturating_sub(upkeep_dmg));
-        } else if unit.frozen_turns() != 0 {
-            // `sub_3BC44` at `0x3BCFD`: freeze countdown.
-            let frozen = unit.frozen_turns();
-            if frozen == 1 {
-                unit.set_frozen_turns(0);
-                unit.set_char_type(unit.char_type().saturating_sub(FROZEN_CHAR_TYPE_OFFSET));
-            } else {
-                unit.set_frozen_turns(frozen - 1);
-            }
+        let fee = ILLUSION_COST[usize::from(units[made].true_type()) & 15] / 5;
+        let life = units[maker].hp();
+        if life > fee {
+            units[maker].set_hp(life - fee);
         } else {
-            // `0x3BD1A`: neither rocks nor conjured creatures (`2`) heal or wane.
-            let rock = unit.true_type() == CHAR_TYPE_TROLL && unit.char_type() != CHAR_TYPE_TROLL;
-            if !rock && unit.state_flag_15() != 2 {
-                let regen = unit.revitalization();
-                if regen < 0 {
-                    unit.set_hp(unit.hp().saturating_sub((-regen) as u8));
-                } else {
-                    let healed = unit.hp().saturating_add(regen as u8).min(unit.max_hp());
-                    unit.set_hp(healed);
-                }
-            }
-        }
-
-        if unit.hp() == 0 {
-            dead_slots.push(slot);
+            remove_unit(board, illusion);
         }
     }
+    for slot in 0..board.players[player].units.len().min(100) {
+        let unit = &mut board.players[player].units[slot];
+        if unit.is_empty() || unit.state_flag_15() != 2 || unit.is_frozen() {
+            continue;
+        }
+        // A conjured Vampire's zombies make up for some of it.
+        if change_life(unit, unit.revitalization()) == 0 {
+            remove_unit(board, (player * 100 + slot + 1) as u16);
+        }
+    }
+}
 
-    dead_slots
+fn change_life(unit: &mut Unit, by: i8) -> u8 {
+    let life = if by < 0 {
+        unit.hp().saturating_sub(by.unsigned_abs())
+    } else {
+        unit.hp().saturating_add(by as u8).min(unit.max_hp())
+    };
+    unit.set_hp(life);
+    life
+}
+
+/// Lets a player's units recover, thaw or suffer, one after the other (`0x3BC44`). Before its own
+/// turn comes, the Orb Holder looks for company, and a Seer sees through illusions.
+/// Returns the slots of those who died.
+pub fn recover_units(board: &mut StrategicBoard, illusions: &mut IllusionTracker, player: usize) -> Vec<usize> {
+    let mut dead = Vec::new();
+    for slot in 0..board.players[player].units.len().min(100) {
+        let id = (player * 100 + slot + 1) as u16;
+        if board.players[player].units[slot].is_empty() {
+            continue;
+        }
+        if board.orb_alive[player] == id {
+            apply_orb_keeper_solo_check(board, player);
+        }
+        let unit = &board.players[player].units[slot];
+        if unit.char_type() == 7 && !unit.is_illusion() && unit.state_flag_02() == 0 {
+            area_banish_or_kill_petrified(board, unit.x(), unit.y(), player);
+        }
+        if recover_unit(&mut board.players[player].units[slot]) == 0 {
+            dead.push(slot);
+            remove_unit(board, id);
+            // What it made may go with it.
+            illusions.prune(board);
+        }
+    }
+    illusions.prune(board);
+    dead
+}
+
+/// One turn of poison, frost or recovery. Returns the life that is left.
+pub fn recover_unit(unit: &mut Unit) -> u8 {
+    // Poison (`0x3BCDA`) keeps the frozen from thawing, too.
+    let poison = unit.upkeep_damage();
+    if poison != 0 {
+        unit.set_hp(unit.hp().saturating_sub(poison));
+    } else if unit.is_frozen() {
+        // `0x3BCFD`
+        if unit.frozen_turns() == 1 {
+            unit.set_char_type(unit.char_type().saturating_sub(FROZEN_CHAR_TYPE_OFFSET));
+        }
+        unit.set_frozen_turns(unit.frozen_turns() - 1);
+    } else {
+        // `0x3BD1A`: neither rocks nor conjured creatures (`2`) heal. The latter have paid already.
+        let rock = unit.true_type() == CHAR_TYPE_TROLL && unit.char_type() != CHAR_TYPE_TROLL;
+        if !rock && unit.state_flag_15() != 2 {
+            change_life(unit, unit.revitalization());
+        }
+    }
+    unit.hp()
 }
 
 /// Computes turn-start movement points for a single `Unit` (`sub_352FC` at `0x352FC`).
@@ -199,70 +245,10 @@ pub fn apply_orb_keeper_solo_check(board: &mut StrategicBoard, player_idx: usize
     }
 }
 
-/// Dispels enemy illusions within Chebyshev distance `6` of each non-illusion, non-zombie
-/// Seer (`7`) belonging to `player_idx` (`board_area_banish_or_kill_petrified` at `0x50E2C`).
-/// Returns the number of enemy illusions removed.
-pub fn apply_seer_dispel_illusions(board: &mut StrategicBoard, player_idx: usize) -> usize {
-    if player_idx >= 2 {
-        return 0;
-    }
-    let enemy = 1 - player_idx;
-    let seer_coords: Vec<(i16, i16)> = board.players[player_idx]
-        .units
-        .iter()
-        .take(100)
-        .filter(|u| u.char_type() == 7 && u.state_flag_15() != 1 && u.state_flag_02() == 0 && u.hp() > 0)
-        .map(|u| (u.x(), u.y()))
-        .collect();
-
-    let max_x = (board.width as i16).saturating_sub(4);
-    let max_y = (board.height as i16).saturating_sub(4);
-    let mut to_remove = Vec::new();
-
-    for (sx, sy) in seer_coords {
-        let x0 = (sx - 6).max(3);
-        let y0 = (sy - 6).max(3);
-        let x1 = (sx + 6).min(max_x);
-        let y1 = (sy + 6).min(max_y);
-        for cx in x0..=x1 {
-            for cy in y0..=y1 {
-                let occ = board.occupancy_at(cx as usize, cy as usize).unwrap_or(0);
-                if occ == 0 {
-                    continue;
-                }
-                let (owner, slot) = if occ <= 100 {
-                    (0usize, (occ - 1) as usize)
-                } else if occ <= 200 {
-                    (1usize, (occ - 101) as usize)
-                } else {
-                    continue;
-                };
-                if owner != enemy {
-                    continue;
-                }
-                let is_ill = board.players[owner]
-                    .units
-                    .get(slot)
-                    .map(|u| u.state_flag_15() == 1)
-                    .unwrap_or(false);
-                if is_ill && !to_remove.contains(&occ) {
-                    to_remove.push(occ);
-                }
-            }
-        }
-    }
-
-    let count = to_remove.len();
-    for uid in to_remove {
-        let _ = remove_unit(board, uid);
-    }
-    count
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{PLAYER_UNITS_SIZE, UNIT_SIZE};
+    use crate::unit::{PlayerUnits, PLAYER_UNITS_SIZE, UNIT_SIZE};
 
     fn make_unit(char_type: u8, hp: u8, max_hp: u8, regen: i8, moves: u8) -> Unit {
         let mut raw = [0u8; UNIT_SIZE];
@@ -300,10 +286,10 @@ mod tests {
         frozen.set_frozen_turns(1);
         pu.units[2] = frozen;
 
-        let dead = apply_unit_upkeep_and_regen(&mut pu);
+        let left = [0, 1, 2].map(|slot| recover_unit(&mut pu.units[slot]));
         assert_eq!(pu.units[0].hp(), 13);
         assert_eq!(pu.units[1].hp(), 0);
-        assert_eq!(dead, vec![1]);
+        assert_eq!(left, [13, 0, 10]);
         assert_eq!(pu.units[2].frozen_turns(), 0);
         assert_eq!(pu.units[2].char_type(), 1);
         // Thawing turn skips regen in sub_3BC44
@@ -407,7 +393,83 @@ mod tests {
 
         // Re-add Seer and verify enemy illusion within radius 6 is dispelled
         board.players[0].units[1] = make_unit_at(7, 30, 30, 10, 10);
-        assert_eq!(apply_seer_dispel_illusions(&mut board, 0), 1);
+        board.players[0].units[1].raw[0x02] = 1;
+        recover_units(&mut board, &mut IllusionTracker::default(), 0);
+        assert_eq!(board.occupancy_at(14, 10), Some(101), "an imitation of a Seer");
+        board.players[0].units[1].raw[0x02] = 0;
+        recover_units(&mut board, &mut IllusionTracker::default(), 0);
         assert_eq!(board.occupancy_at(14, 10), Some(0));
+    }
+
+    /// A board with these units of the first player, one beside the other.
+    fn row(units: Vec<Unit>) -> StrategicBoard {
+        let none = PlayerUnits::from_bytes(&vec![0u8; PLAYER_UNITS_SIZE]).unwrap();
+        let mut board = StrategicBoard {
+            width: 40,
+            height: 40,
+            occupancy: vec![0; 100 * 100],
+            terrain: vec![4; 100 * 100],
+            traps: vec![0; 100 * 100],
+            players: [none.clone(), none],
+            neutral_objects: Vec::new(),
+            orb_alive: [0; 2],
+            active_player: 0,
+            time_of_day: 0,
+            computer_level: 2,
+        };
+        for (slot, mut unit) in units.into_iter().enumerate() {
+            unit.set_x(5 + slot as i16);
+            unit.set_y(5);
+            board.occupancy[(5 + slot) * 100 + 5] = slot as u16 + 1;
+            board.players[0].units[slot] = unit;
+        }
+        board
+    }
+
+    #[test]
+    fn creatures_made_by_magic_cost_life_every_turn() {
+        let illusion = |form| {
+            let mut unit = make_unit(form, 1, 1, 0, 3);
+            unit.set_state_flag_15(1);
+            unit
+        };
+        let conjured = |form, life: u8| {
+            let mut unit = make_unit(form, life, life, -(life as i8 / 10), 3);
+            unit.set_state_flag_15(2);
+            unit
+        };
+        // A Vampire costs 4 a turn, a Troll 3 and a Wizard 1.
+        let mut board = row(vec![make_unit(1, 12, 40, 2, 3), illusion(12), illusion(6), illusion(0), conjured(13, 25), conjured(9, 65)]);
+        let mut illusions = IllusionTracker { entries: vec![(1, 2), (1, 3), (1, 4)] };
+        let life = |board: &StrategicBoard| [0, 1, 2, 3, 4, 5].map(|slot: usize| board.players[0].units[slot].hp());
+        pay_for_creatures(&mut board, &illusions, 1);
+        assert_eq!(life(&board), [12, 1, 1, 1, 25, 65], "it is not their turn");
+        pay_for_creatures(&mut board, &illusions, 0);
+        assert_eq!(life(&board), [4, 1, 1, 1, 23, 59]);
+        // Not enough for the Vampire any more, but for the others, which leaves nothing for the last.
+        board.players[0].units[5].set_frozen_turns(3);
+        pay_for_creatures(&mut board, &illusions, 0);
+        assert_eq!(life(&board), [1, 0, 1, 0, 21, 59]);
+        assert_eq!((board.occupancy[6 * 100 + 5], board.occupancy[7 * 100 + 5]), (0, 3));
+        recover_units(&mut board, &mut illusions, 0);
+        assert_eq!(illusions.entries, [(1, 3)]);
+        assert_eq!(life(&board)[4], 21, "they do not pay twice");
+        for _ in 0..11 {
+            pay_for_creatures(&mut board, &illusions, 0);
+        }
+        assert!(board.players[0].units[4].is_empty());
+    }
+
+    #[test]
+    fn a_holder_whose_last_ally_dies_first_is_alone_at_once() {
+        for (slot, holder_life) in [(0u16, 32), (1, 25)] {
+            let mut units = vec![make_unit(0, 30, 40, 2, 3); 2];
+            units[1 - slot as usize].set_hp(1);
+            units[1 - slot as usize].raw[0x0D] = 1;
+            let mut board = row(units);
+            board.orb_alive[0] = slot + 1;
+            assert_eq!(recover_units(&mut board, &mut IllusionTracker::default(), 0), [1 - slot as usize]);
+            assert_eq!(board.players[0].units[slot as usize].hp(), holder_life);
+        }
     }
 }

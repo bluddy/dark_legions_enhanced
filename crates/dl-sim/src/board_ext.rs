@@ -473,23 +473,6 @@ pub fn equip_ring(unit: &mut Unit, unit_id: u16, orb_id: u16, ring_type: usize) 
     }
 }
 
-/// Checks other alive unimpaired units; sets solo bonus `-5` if alone (`unit_check_invisibility_or_solo` `0x3BDB4`).
-pub fn check_invisibility_or_solo(board: &mut StrategicBoard, player: usize, slot: usize) {
-    let others = board.players[player]
-        .units
-        .iter()
-        .enumerate()
-        .filter(|&(i, u)| i != slot && u.hp() > 0 && !u.is_frozen() && !u.is_insane())
-        .count();
-    if let Some(u) = board.players[player].units.get_mut(slot) {
-        if others == 0 {
-            u.raw[7] = (-5i8) as u8;
-        } else if let Some(tmpl) = CHAR_TEMPLATES.get(u.char_type() as usize) {
-            u.raw[7] = tmpl.revitalization as u8;
-        }
-    }
-}
-
 /// Which of the six kinds of arena a fight on `(x, y)` is in (`board_check_aura_or_terrain`
 /// `0x38DFC`): the forest if a tree or a rock stands next to the square or on it, else by the ground.
 /// Burnt stumps, numbered from 101, do not count.

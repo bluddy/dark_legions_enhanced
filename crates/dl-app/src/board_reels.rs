@@ -422,6 +422,17 @@ pub const CALLED: [(u8, &str, &[u8]); 7] = [
     (13, "PWRAA", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]),
     (14, "PDEMA", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
 ];
+/// Whom a Conjurer called goes back into the gate (`0x1A6BC`): character, sheet, pictures, and where.
+#[rustfmt::skip]
+pub const SENT_BACK: [(u8, &str, &[u8], (i32, i32)); 7] = [
+    (5, "PPHAD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], (0, -5)),
+    (6, "PTROD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], (3, 5)),
+    (9, "PWATD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], (0, -1)),
+    (10, "PFIRD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], (0, -6)),
+    (12, "PVAMD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], (0, -5)),
+    (13, "PWRAD", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], (0, -5)),
+    (14, "PDEMD", &[0, 1, 2, 3, 4, 5, 6, 7, 8], (0, 0)),
+];
 /// A Wizard casts (`0x1B450`), for either player: up, right, down, left; turning and casting,
 /// throwing, turning back.
 #[rustfmt::skip]

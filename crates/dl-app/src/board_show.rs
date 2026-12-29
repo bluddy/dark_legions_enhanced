@@ -233,6 +233,16 @@ fn run(from: u8, count: u8) -> Vec<u8> {
     (from..from + count).collect()
 }
 
+/// Where a creature's gate opens (`0x194B4`).
+fn gate_at(form: u8) -> (i32, i32) {
+    match form {
+        5 => (1, -7),
+        9 => (-1, -5),
+        14 => (2, -10),
+        _ => (1, -1),
+    }
+}
+
 fn special(char_type: u8, n: u8) -> String {
     format!("SPEC{char_type}{n}.RAW")
 }
@@ -393,6 +403,8 @@ impl<'a> Stage<'a> {
                 GameAction::DisarmResult { x, y, success: true, .. } => self.disarm((x.into(), y.into())),
                 _ => {}
             },
+            Happening::Payment => self.dismiss(event),
+            Happening::Recovery => {}
         }
         let shown = matches!(
             event.what,
@@ -415,6 +427,34 @@ impl<'a> Stage<'a> {
                     self.dream(player, was.form(), tile, true);
                 }
             }
+        }
+    }
+
+    /// Conjured creatures with no life left go back through their gate (`0x1A6BC`).
+    fn dismiss(&mut self, event: &Event) {
+        let player = event.player;
+        for (slot, is) in event.after.players[player].units.iter().enumerate() {
+            let was = self.unit(player, slot);
+            let (tile, form) = (place(&was), was.form());
+            if was.state_flag_15() != 2 || !alive(&was) || alive(is) || !self.sees_unit(player, &was, tile) {
+                continue;
+            }
+            let Some(&(_, stem, pictures, off)) = SENT_BACK.iter().find(|sent| sent.0 == form) else { continue };
+            self.look_at(&[tile]);
+            self.lift(tile);
+            if player == 1 {
+                self.turn_its_back(form, player, tile);
+            }
+            self.sounds.push(special(2, 0));
+            for &picture in GATE[0] {
+                let gate = self.puppet("CGAT", picture, player, tile, gate_at(form));
+                let figure = self.puppet("ALLFB", 2 * form + 1, player, tile, (0, 0));
+                self.shoot(vec![gate, figure], 10);
+            }
+            self.sounds.push(special(2, 1));
+            self.act(stem, pictures, 10, player, tile, off);
+            self.sounds.push(special(2, 0));
+            self.act("CGAT", GATE[1], 10, player, tile, gate_at(form));
         }
     }
 
@@ -776,12 +816,7 @@ impl<'a> Stage<'a> {
             return;
         }
         let Some(&(_, stem, pictures)) = CALLED.iter().find(|called| called.0 == form) else { return };
-        let gate = match form {
-            5 => (1, -7),
-            9 => (-1, -5),
-            14 => (2, -10),
-            _ => (1, -1),
-        };
+        let gate = gate_at(form);
         self.sounds.push(special(2, 0));
         self.act("CGAT", GATE[0], 8, player, tile, gate);
         self.sounds.push(special(2, 1));
@@ -797,13 +832,13 @@ impl<'a> Stage<'a> {
             let rest = self.length("SPEC20.RAW").saturating_sub(8 * GATE[1].len() as u32);
             let figure = self.puppet("ALLFB", 2 * form, player, tile, (0, 0));
             self.shoot(vec![figure], rest);
-            self.turn_its_back(form, tile);
+            self.turn_its_back(form, player, tile);
         }
     }
 
     /// Whoever comes through the gate looks at us, but the first player's units look away. So they
     /// turn around, as when walking (`0x19BE3`).
-    fn turn_its_back(&mut self, form: u8, tile: Tile) {
+    fn turn_its_back(&mut self, form: u8, player: usize, tile: Tile) {
         let Some(name) = portrait_sprite_stem(form) else { return };
         let stem = format!("{name}S");
         let walk = &WALKS[form as usize];
@@ -818,19 +853,19 @@ impl<'a> Stage<'a> {
                     9 => (WATER_OUT[1], WATER_IN[0], ticks),
                     _ => (WRAITH_OUT[1], WRAITH_IN[0], 6),
                 };
-                self.pass(form, &stem, gone, ticks, 0, tile, false);
+                self.pass(form, &stem, gone, ticks, player, tile, false);
                 if form == 13 {
                     self.shoot(Vec::new(), 20);
                 }
-                self.pass(form, &stem, back, ticks, 0, tile, true);
+                self.pass(form, &stem, back, ticks, player, tile, true);
             }
             // Up, around and down.
             12 => {
                 for list in [DOWN, 17, UP + 2] {
-                    self.act(&stem, walk.lists[list], ticks, 0, tile, (0, 0));
+                    self.act(&stem, walk.lists[list], ticks, player, tile, (0, 0));
                 }
             }
-            _ => self.turn(&stem, walk, 5, 1, ticks, 0, tile),
+            _ => self.turn(&stem, walk, 5, 1, ticks, player, tile),
         }
         self.noisy.clear();
     }
@@ -1441,6 +1476,33 @@ mod tests {
             let is_there = |puppet: &Puppet| puppet.sheet[puppet.picture].is_some() || (form, puppet.picture) == (13, 120);
             assert!(turn.iter().flat_map(|shot| &shot.puppets).all(is_there), "form {form}");
             look(&format!("turn{form}"), turn);
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_paid_for_vanishes() {
+        for player in 0..2 {
+            for form in [5, 6, 9, 10, 12, 13, 14] {
+                let mut session = field(&[(player, 2, (40, 40)), (player, form, (40, 42)), (1 - player, 3, (60, 60))]);
+                let creature = &mut session.board.players[player].units[1];
+                (creature.raw[0x15], creature.raw[0x07]) = (2, -5i8 as u8);
+                creature.set_hp(5);
+                session.begin_player_turn(player);
+                assert!(session.board.players[player].units[1].is_empty());
+                let shots = shots(&mut session, player);
+                assert!(heard(&shots, "SPEC20.RAW") && heard(&shots, "SPEC21.RAW"));
+                assert!(shots.iter().flat_map(|shot| &shot.puppets).all(|puppet| puppet.sheet.iter().any(Option::is_some)));
+                look(&format!("dismiss{form}-{player}"), &shots);
+            }
+            // Its maker cannot keep it.
+            let mut session = field(&[(player, 1, (40, 40)), (player, 6, (40, 42))]);
+            session.board.players[player].units[0].set_hp(3);
+            session.board.players[player].units[1].raw[0x15] = 1;
+            let id = (player * 100) as u16;
+            session.illusions.append(id + 1, id + 2);
+            session.begin_player_turn(player);
+            assert!(heard(&shots(&mut session, player), "SPEC11.RAW"));
+            assert!(session.illusions.entries.is_empty());
         }
     }
 

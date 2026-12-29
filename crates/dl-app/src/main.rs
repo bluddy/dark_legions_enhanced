@@ -1894,7 +1894,7 @@ impl PlayingState {
             }
             CombatOutcome::Draw => {}
         }
-        self.session.illusions.prune(&mut self.session.board);
+        self.session.bury_dead();
         if let Some((winner, victim)) = killed {
             if self.session.raise_zombie(winner, &victim, self.battle_tile) {
                 self.status_msg = "A ZOMBIE RISES!".to_string();

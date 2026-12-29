@@ -568,22 +568,6 @@ pub fn remove_unit(board: &mut StrategicBoard, unit_id: u16) -> Option<usize> {
         board.orb_alive[owner] = 0;
         Some(1 - owner)
     } else {
-        let orb_id = board.orb_alive[owner];
-        if orb_id != 0 {
-            let alive_count = board.players[owner]
-                .units
-                .iter()
-                .take(100)
-                .filter(|u| u.max_hp() > 0 && u.char_type() < 16)
-                .count();
-            if alive_count == 1 {
-                if let Some((_, orb_slot)) = decode_unit_id(orb_id) {
-                    if let Some(orb_u) = board.players[owner].units.get_mut(orb_slot) {
-                        orb_u.set_revitalization(-5);
-                    }
-                }
-            }
-        }
         None
     }
 }

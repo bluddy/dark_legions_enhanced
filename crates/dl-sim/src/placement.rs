@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(place_unit(&mut b, 0, 0, 0, 6, 7), Some(0));
         assert_eq!(place_unit(&mut b, 0, 0, 0, 8, 7), Some(1));
         b.players[0].units[0].set_hp(5);
-        crate::turn::apply_unit_upkeep_and_regen(&mut b.players[0]);
+        crate::turn::recover_unit(&mut b.players[0].units[0]);
         assert_eq!(b.players[0].units[0].hp(), 7);
     }
 

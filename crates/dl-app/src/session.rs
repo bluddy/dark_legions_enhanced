@@ -18,8 +18,7 @@ use dl_sim::specials::{
 };
 use dl_sim::traps::{resolve_trap_on_unit, teleport_destination, TrapType};
 use dl_sim::turn::{
-    apply_orb_keeper_solo_check, apply_seer_dispel_illusions, apply_templar_aura,
-    apply_unit_upkeep_and_regen, compute_unit_turn_moves,
+    apply_templar_aura, compute_unit_turn_moves, pay_for_creatures, recover_units,
 };
 
 /// Snapshot of strategic board state for turn replay/restore (`board_replay_or_restore_turn` `0x3BEA0`).
@@ -45,6 +44,10 @@ pub enum Happening {
     Walk { slot: usize, path: Vec<(i16, i16)> },
     Action(GameAction),
     Trap { slot: usize, trap_byte: u8 },
+    /// Creatures made by magic are paid for, or vanish.
+    Payment,
+    /// Units recover, thaw or die, and Seers see through illusions.
+    Recovery,
 }
 
 /// Effect of a [`GameAction`], for the acting side's status line and sounds.
@@ -147,20 +150,15 @@ impl GameSession {
             return Vec::new();
         }
         self.moves_remaining = self.moves_per_turn_limit;
-        apply_orb_keeper_solo_check(&mut self.board, player_idx);
-        let _ = apply_seer_dispel_illusions(&mut self.board, player_idx);
-        let dead = apply_unit_upkeep_and_regen(&mut self.board.players[player_idx]);
-        for &slot in &dead {
-            let uid = if player_idx == 0 {
-                (slot + 1) as u16
-            } else {
-                (slot + 101) as u16
-            };
-            self.illusions.remove_for_parent(&mut self.board, uid);
-            remove_unit(&mut self.board, uid);
-        }
-        self.illusions.prune(&mut self.board);
-        apply_templar_aura(&mut self.board, player_idx);
+        self.watched(player_idx, Happening::Payment, |s| {
+            pay_for_creatures(&mut s.board, &s.illusions, player_idx);
+            s.bury_dead();
+        });
+        let dead = self.watched(player_idx, Happening::Recovery, |s| {
+            let dead = recover_units(&mut s.board, &mut s.illusions, player_idx);
+            s.bury_dead();
+            dead
+        });
         for unit in &mut self.board.players[player_idx].units {
             unit.set_moved(false);
         }
@@ -169,6 +167,8 @@ impl GameSession {
             .iter()
             .map(compute_unit_turn_moves)
             .collect();
+        // Too late to help the badly wounded walk (`0x3B8AC`).
+        apply_templar_aura(&mut self.board, player_idx);
         let before = self.board.clone();
         self.notices = self.orders.step_orders_for_player(
             &mut self.board,
@@ -178,6 +178,23 @@ impl GameSession {
         self.spring_traps_under_movers(player_idx, before);
         self.last_turn_snapshot = Some(self.capture_turn_snapshot(player_idx));
         dead
+    }
+
+    /// Whoever has died takes along what it made and the order it had (`0x3C688`). Run after
+    /// anything that can kill, before somebody new gets the same slot.
+    pub fn bury_dead(&mut self) {
+        self.illusions.prune(&mut self.board);
+        let lives = |id: u16| {
+            decode_unit_id(id).is_some_and(|(player, slot)| {
+                self.board.players[player].units.get(slot).is_some_and(|unit| !unit.is_empty() && unit.hp() > 0)
+            })
+        };
+        self.orders.orders.retain(|order| lives(order.unit_id));
+        for order in &mut self.orders.orders {
+            if !lives(order.target_unit_id) {
+                order.target_unit_id = 0;
+            }
+        }
     }
 
     /// Captures a turn snapshot of `terrain`, `occupancy`, and `players[player_idx]`
@@ -392,7 +409,7 @@ impl GameSession {
                     after,
                 }));
             }
-            self.illusions.prune(&mut self.board);
+            self.bury_dead();
             let battle = match deed? {
                 Deed::Battle { attacker, defender, at } => Some((attacker, defender, at)),
                 Deed::Trap { slot, trap_byte } => {
@@ -401,7 +418,7 @@ impl GameSession {
                     // It will go round this one from now on (`0x38734`).
                     self.board.traps[tile] |= 0x40;
                     self.spring_trap(player_idx, slot, trap_byte);
-                    self.illusions.prune(&mut self.board);
+                    self.bury_dead();
                     None
                 }
                 Deed::Action(action) => match (self.apply_action(player_idx, action), action) {
@@ -507,7 +524,7 @@ impl GameSession {
                 self.spring_trap(player_idx, slot, trap_byte);
             }
         }
-        self.illusions.prune(&mut self.board);
+        self.bury_dead();
     }
 
     fn moves_left(&self, player: usize, slot: usize) -> u8 {
@@ -552,7 +569,7 @@ impl GameSession {
             if let MoveOutcome::TriggeredTrap { trap_byte } = outcome {
                 self.spring_trap(player_idx, slot_idx, trap_byte);
             }
-            self.illusions.prune(&mut self.board);
+            self.bury_dead();
             if let Some(transport) = net {
                 let pkt = OgMovePacket {
                     opcode: OPCODE_MOVE,
@@ -597,7 +614,7 @@ impl GameSession {
         let place = self.events.as_ref().map(Vec::len);
         let outcome = self.watched(player, Happening::Action(action), |s| {
             let outcome = s.resolve_action(player, action);
-            s.illusions.prune(&mut s.board);
+            s.bury_dead();
             outcome
         });
         if let (Some(place), Some(events), ActionOutcome::Rejected(_)) = (place, &mut self.events, outcome) {
@@ -901,12 +918,20 @@ fn saved_moves(saved: &SavedGame) -> [Vec<u8>; 2] {
 /// Reads who made each illusion and zombie of a saved game.
 fn saved_creators(saved: &SavedGame) -> Vec<(u16, u16)> {
     let id = |handle| saved_unit(saved, handle).map(|(_, id)| id);
-    saved
-        .b8afe_raw
-        .chunks_exact(4)
-        .take(saved.d96022 as usize)
-        .filter_map(|r| Some((id(word(r, 0))?, id(word(r, 2))?)))
-        .collect()
+    let listed = saved.b8afe_raw.chunks_exact(4).take(saved.d96022 as usize);
+    let mut creators: Vec<_> = listed.filter_map(|r| Some((id(word(r, 0))?, id(word(r, 2))?))).collect();
+    // The original has its illusions in another list, along with conjured creatures.
+    let is_illusion = |id: u16| {
+        let at = usize::from(id > 100) * PLAYER_UNITS_SIZE + 8 + usize::from(id - 1) % 100 * UNIT_SIZE;
+        saved.units_raw.get(at + 0x15) == Some(&1)
+    };
+    let others = saved.unit_info_raw.chunks_exact(5).take(saved.num_units_flag.into());
+    for (creator, made) in others.filter_map(|r| Some((id(word(r, 2))?, id(word(r, 0))?))) {
+        if is_illusion(made) && !creators.contains(&(creator, made)) {
+            creators.push((creator, made));
+        }
+    }
+    creators
 }
 
 /// Reads the standing orders of a saved game, translating unit handles to unit IDs.
@@ -1412,5 +1437,27 @@ mod tests {
             played += 1;
         }
         eprintln!("{played} saved games with a computer that has played");
+    }
+
+    #[test]
+    fn nobody_takes_over_the_orders_of_the_dead() {
+        let (mut s, _) = two_peers();
+        let order = |unit_id, order_type, target_unit_id| StandingOrder {
+            player: 0,
+            unit_id,
+            order_type,
+            target_x: 20,
+            target_y: 20,
+            target_unit_id,
+            is_insanity: false,
+        };
+        let friends: Vec<u16> = (1..100).filter(|&id| !s.board.players[0].units[id as usize].is_empty()).map(|slot| slot + 1).collect();
+        let (dies, escort) = (friends[0], friends[1]);
+        s.orders.orders = vec![order(dies, OrderType::MoveToTile, 0), order(escort, OrderType::EscortUnit, dies)];
+        remove_unit(&mut s.board, dies);
+        s.bury_dead();
+        assert_eq!(s.orders.orders, [order(escort, OrderType::EscortUnit, 0)]);
+        s.begin_player_turn(0);
+        assert_eq!(s.notices, ["YOUR ESCORTEE HAS BEEN KILLED. ORDER CANCELLED."]);
     }
 }
