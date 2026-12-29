@@ -210,6 +210,21 @@ mod tests {
         }
     }
 
+    /// On the frames of `0x9AFF4`.
+    #[test]
+    fn it_strikes_on_the_originals_frames() {
+        let mut b = duel(3, 45);
+        for (input, frames) in [(SWING, 37..=39), (SWING, 48..=50), (BREATHE, 24..=29)] {
+            (b.c1.hp, b.c0.stamina) = (200, 30);
+            run(&mut b, input, REST, 1);
+            while b.c1.hp == 200 && b.c0.act.cast != 0 {
+                run(&mut b, REST, REST, 1);
+            }
+            assert!(frames.contains(&b.c0.act.frame), "{} not in {frames:?}", b.c0.act.frame);
+            run(&mut b, REST, REST, 25);
+        }
+    }
+
     #[test]
     fn a_fire_elemental_shrugs_off_most_of_the_breath() {
         for (input, power) in [(BREATHE, 1), (SWING, 2)] {

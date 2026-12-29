@@ -98,7 +98,7 @@ fn begin(c: &mut Combatant, input: Controls) -> bool {
 
 fn attack(walk: &ArenaWalkability, c: &mut Combatant, foe: &mut Combatant) {
     ride(walk, c, foe);
-    if c.act.charge.is_none() || c.act.frame != RIDING_FRAME {
+    if c.act.frame != RIDING_FRAME {
         c.act.step += 1;
     }
     let frames = ATTACK_FRAMES[c.act.cast as usize - 1];
@@ -156,7 +156,8 @@ fn ride(walk: &ArenaWalkability, c: &mut Combatant, foe: &mut Combatant) {
         c.act.shove = (vx, vy);
         c.act.cues |= cue::CRASH;
     }
-    let walled = blocked(walk, c);
+    // One that has struck goes back to where it was free to stand.
+    let walled = !struck && blocked(walk, c);
     if walled {
         c.act.shove = (0, 0);
     }
@@ -308,6 +309,22 @@ mod tests {
         assert_eq!(b.c1.x, foe + 2 * (speed + WAVE_SPEED));
         assert_eq!(b.c1.hp, 200 - 4 * b.c0.strength);
         assert_eq!((b.c0.speed, b.c0.act.cast), (speed, 0));
+    }
+
+    /// Whether it struck someone by a wall or not, the wave falls back and shows this frame first.
+    #[test]
+    fn the_wave_starts_to_break_from_its_first_frame() {
+        for x in [450, 560] {
+            let mut b = duel(0);
+            b.c1.x = x;
+            run(&mut b, 0, WAVE_BUTTON, 1);
+            while b.c1.hp == 200 && b.c0.act.cast != 0 {
+                run(&mut b, 0, Controls::default(), 1);
+            }
+            assert!(b.c1.hp < 200);
+            assert_eq!((b.c0.act.step, b.c0.act.frame), (WAVE_BREAKS, 20));
+            assert_ne!(b.c0.act.shove, (0, 0));
+        }
     }
 
     #[test]

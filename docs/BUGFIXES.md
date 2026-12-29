@@ -6,7 +6,6 @@ comments use (`BF-n`).
 | BF | Where | What went wrong |
 |---|---|---|
 | 1 | Battles | An attack begun on the frame right after being hit was cancelled and its stamina lost. |
-| 2 | Water Elemental | As defender, its wave stopped by itself and could leave it moving at a wild speed. |
 | 3 | Fire Elemental | A nova that caught nobody stayed armed: the next fire ball burned anyone nearby and did no harm itself. |
 | 4 | Thief | Bouncing back after a stab near a wall could leave him stuck inside it for good. |
 | 5 | Battles | Blood slid across the arena as the view moved. |

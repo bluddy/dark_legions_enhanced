@@ -233,6 +233,21 @@ mod tests {
         }
     }
 
+    /// On the frames of `0x9AF22`: the last before the hands come back.
+    #[test]
+    fn it_strikes_with_its_arms_all_the_way_out() {
+        let mut b = duel(40);
+        for (input, steps, frame) in [(ONE, 6, 37), (ONE, 6, 48), (BOTH, 9, 24)] {
+            (b.c1.hp, b.c0.stamina) = (200, 30);
+            run(&mut b, input, 1);
+            run(&mut b, REST, steps - 2);
+            assert_eq!(b.c1.hp, 200);
+            run(&mut b, REST, 1);
+            assert_eq!((b.c0.act.frame, b.c1.hp), (frame, 200 - 3 * b.c0.strength));
+            run(&mut b, REST, 25);
+        }
+    }
+
     #[test]
     fn life_stops_at_its_most() {
         let mut b = duel(40);

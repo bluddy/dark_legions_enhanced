@@ -5,7 +5,7 @@ use crate::splash;
 use crate::combat::{ArenaWalkability, Combatant};
 use crate::art::HitArt;
 use crate::fighter::{
-    body_box, can_step, update_lead, cue, damage, frozen_frame, heading, hurt, in_line, overlaps, regen, steer, threatens,
+    body_box, can_step, close, update_lead, cue, damage, frozen_frame, heading, hurt, in_line, overlaps, regen, steer, threatens,
     towards, AiState, Controls,
 };
 use crate::hit_tables::SPRITE_CENTERS;
@@ -268,6 +268,7 @@ fn walk_or_turn(walk: &ArenaWalkability, c: &mut Combatant, foe: &Combatant, dir
             // The first frame of a walk only starts the animation.
         } else if c.act.frame < 9 {
             let (dx, dy) = crate::battle::dir_delta(dir, c.speed);
+            c.act.ai.cooldown = 0;
             move_fighter(walk, c, foe, dx, dy);
         }
         c.act.step = if c.act.step > 12 { 6 } else { c.act.step + 1 };
@@ -325,7 +326,8 @@ pub(crate) fn launch(c: &mut Combatant, kind: ShotKind) {
         y: c.center_y() + muzzle.1,
         frame: kind.frames().0,
         // A ball whose power went into a blow up close is spent already.
-        bursting: matches!(kind, ShotKind::Water | ShotKind::Fire | ShotKind::Knife) && c.act.power == 0,
+        bursting: matches!(kind, ShotKind::Illusion | ShotKind::Water | ShotKind::Fire | ShotKind::Knife)
+            && c.act.power == 0,
     });
 }
 
@@ -495,7 +497,7 @@ pub(crate) fn approach(walk: &ArenaWalkability, c: &mut Combatant, foe: &Combata
     update_lead(c);
     let (mut dx, mut dy) = towards(c, foe);
     let facing_foe = c.facing == heading(dx, dy);
-    if foe.shots().next().is_some() {
+    if foe.shots().next().is_some() && !close(c, foe) {
         dx += c.act.ai.lead.0;
         dy += c.act.ai.lead.1;
     }
@@ -566,6 +568,21 @@ mod tests {
     }
 
     const BOLT: Controls = Controls { dir: 0, primary: true, secondary: false, third: false, fourth: false };
+
+    /// The computer aims off a foe whose shot is in the air, unless they are close (`0x4DC34`),
+    /// which of those that shoot only the Fire Elemental ever thinks they are.
+    #[test]
+    fn the_computer_aims_off_a_shooting_foe_only_from_afar() {
+        for (gap, stays) in [(250, false), (45, true)] {
+            let (mut c, mut foe) = duel(gap);
+            c.char_type = crate::fire::FIRE;
+            (c.facing, c.act.ai.lead) = (3, (40, 40));
+            (c.x, foe.x) = (300, 300 + gap);
+            assert_eq!(approach(&open_floor(), &mut c, &foe), 0);
+            launch(&mut foe, ShotKind::Bolt);
+            assert_eq!(approach(&open_floor(), &mut c, &foe) == 0, stays, "{gap} apart");
+        }
+    }
 
     /// BF-24: facing east with the foe at hand, where the shot would start beyond them.
     #[test]

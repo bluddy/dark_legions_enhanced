@@ -14,6 +14,7 @@ use crate::berserker::{self, BERSERKER};
 use crate::combat::Combatant;
 use crate::conjurer::CONJURER;
 use crate::demon::DEMON;
+use crate::illusionist::ILLUSIONIST;
 use crate::fighter::angle;
 use crate::fire::FIRE;
 use crate::hit_tables::{BODY_BOXES, SPRITE_CENTERS};
@@ -92,7 +93,7 @@ enum Reach {
 fn live(c: &Combatant) -> Option<Reach> {
     use Reach::{Ahead, Around, Front};
     Some(match (c.char_type, c.act.frame) {
-        (WIZARD, 22 | 23 | 39 | 40) => Front,
+        (WIZARD, 22 | 23 | 39 | 40) | (ILLUSIONIST, 17 | 18) => Front,
         (CONJURER, 20..=24 | 29..=32 | 34..=37 | 39..=42 | 44..=47) => Ahead,
         (ORC, 16..=18 | 24..=26 | 36 | 37) => Front,
         (BERSERKER, 13..=19) if c.act.cast == berserker::SPIN => Around,
@@ -319,7 +320,7 @@ mod tests {
         if art.is_none() {
             return;
         }
-        // The original's Wraith strikes past its fingertips, in the wrong frame.
+        // The original's Wraith strikes past its fingertips.
         assert_eq!(blow(&None, 13, 1, 56, 3, false), 15);
         assert_eq!(blow(&art, 13, 1, 56, 3, false), 0);
         // Nothing reaches across the arena.

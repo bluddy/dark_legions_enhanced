@@ -257,6 +257,20 @@ mod tests {
         }
     }
 
+    /// The hand strikes before the illusion leaves it, which then has nothing left to do.
+    #[test]
+    fn the_hand_strikes_one_who_stands_against_it() {
+        let mut battle = duel(34);
+        run(&mut battle, BOLT, 1);
+        run(&mut battle, Controls::default(), 8);
+        assert_eq!((battle.c0.act.frame, battle.c0.act.power), (17, 0));
+        assert_eq!(battle.c1.hp, 200 - battle.c0.strength);
+        run(&mut battle, Controls::default(), 1);
+        assert_eq!(battle.c0.act.shot.map(|s| s.bursting), Some(true));
+        run(&mut battle, Controls::default(), 30);
+        assert_eq!(battle.c1.hp, 200 - battle.c0.strength);
+    }
+
     #[test]
     fn an_illusion_cast_at_one_at_hand_lands() {
         for gap in [30, 60, 120] {
