@@ -46,3 +46,5 @@ comments use (`BF-n`).
 | 40 | Illusionist | When he could not keep up one illusion, the next creature cost nothing that turn. |
 | 41 | Vampire | Losing a zombie was sometimes not counted, which left it healing too much, or a conjured one free to keep. |
 | 42 | Board | A frozen unit that was poisoned never thawed. |
+| 43 | Orders | A unit that could get no closer to its goal paced to and fro and wasted its moves. |
+| 44 | Insanity trap | Its victim could be sent somewhere it could never reach, and so stay insane for good. |

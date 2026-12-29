@@ -1,7 +1,7 @@
 //! Strategic standing orders (`0x14954`..`0x14FF4`, `0x151C8`..`0x15CB0`).
 
 use crate::board::{StrategicBoard, BOARD_DIM};
-use crate::movement::{decode_unit_id, plan_march, reachable_tiles, uses_flying_reachability, March};
+use crate::movement::{decode_unit_id, plan_march, reachable_tiles, uses_flying_reachability, within_reach, March};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -128,7 +128,8 @@ impl OrderQueue {
     }
 
     /// Assigns an Insanity-trap random `MoveToTile` standing order (`is_insanity = true`)
-    /// to a free tile at least `width / 4` across and `height / 4` along from it (`0x15CB0`).
+    /// to a free tile at least `width / 4` across and `height / 4` along from it (`0x15CB0`). It is one
+    /// that it can get to: the original did not ask, so some never came to their senses (BF-44).
     pub fn issue_insanity_wander(
         &mut self,
         board: &StrategicBoard,
@@ -140,21 +141,18 @@ impl OrderQueue {
         let ct = board.players[player].units[slot].char_type();
         let min_dx = (board.width as i32) / 4;
         let min_dy = (board.height as i32) / 4;
-        let candidates: Vec<(i16, i16)> = Self::valid_order_destinations(board, ct)
-            .into_iter()
-            .filter(|&(tx, ty)| {
-                (tx as i32 - ux as i32).abs() >= min_dx
-                    && (ty as i32 - uy as i32).abs() >= min_dy
-                    && board.occupancy_at(tx as usize, ty as usize) == Some(0)
-                    && !board.object_at(tx, ty)
-            })
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-        rng_state = rng_state.wrapping_mul(1103515245).wrapping_add(12345);
-        let idx = ((rng_state >> 16) as usize) % candidates.len();
-        let (tx, ty) = candidates[idx];
+        let away = |&(tx, ty): &(i16, i16)| ((tx - ux).abs() as i32, (ty - uy).abs() as i32);
+        let mut within = within_reach(board, player, ct, (ux, uy));
+        within.retain(|&(tx, ty)| (tx, ty) == (ux, uy) || board.occupancy_at(tx as usize, ty as usize) == Some(0));
+        let far: Vec<(i16, i16)> =
+            within.iter().copied().filter(|tile| away(tile).0 >= min_dx && away(tile).1 >= min_dy).collect();
+        let (tx, ty) = if far.is_empty() {
+            // Shut in: as far as it can get, or if that is nowhere, it comes round where it is.
+            within.into_iter().max_by_key(|tile| away(tile).0 + away(tile).1)?
+        } else {
+            rng_state = rng_state.wrapping_mul(1103515245).wrapping_add(12345);
+            far[(rng_state >> 16) as usize % far.len()]
+        };
         let order = StandingOrder {
             player,
             unit_id,
@@ -281,7 +279,8 @@ impl OrderQueue {
 }
 
 /// Where a unit under orders gets this turn, and the moves it takes: on its way to the target, or
-/// if there is none, to the tile it can reach that is closest to it (`0x33034`).
+/// if there is none, to the tile it can reach that is closest to it (`0x33034`). If none is closer
+/// than its own it stays there, where the original paced to and fro (BF-43).
 fn step_toward(
     board: &StrategicBoard,
     slot: usize,
@@ -385,6 +384,72 @@ mod tests {
         assert_eq!(q.order_type_for_unit(orb_id), Some(OrderType::MoveToTile));
         assert!(q.first_step(&board, orb_id, 0).is_none());
         assert!(q.first_step(&board, orb_id, 4).is_some_and(|tile| tile != (ox, oy)));
+    }
+
+    /// Slot 0 alone at `at`, on a board of `terrain`.
+    fn alone(terrain: impl Fn(i16, i16) -> u8, at: (i16, i16)) -> StrategicBoard {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let bytes = std::fs::read(root.join("game/SLOT0.QGM")).unwrap();
+        let mut board = StrategicBoard::from_saved_game(&SavedGame::parse(&bytes).unwrap()).unwrap();
+        for player in &mut board.players {
+            player.units.iter_mut().for_each(|unit| unit.set_hp(0));
+        }
+        board.occupancy.fill(0);
+        board.traps.fill(0);
+        board.neutral_objects.clear();
+        for tile in 0..board.terrain.len() {
+            board.terrain[tile] = terrain((tile / BOARD_DIM) as i16, (tile % BOARD_DIM) as i16);
+        }
+        let mut unit = crate::placement::new_unit(3, 3).unwrap();
+        unit.set_x(at.0);
+        unit.set_y(at.1);
+        board.players[0].units[0] = unit;
+        board.occupancy[at.0 as usize * BOARD_DIM + at.1 as usize] = 1;
+        board
+    }
+
+    fn tile_of_class(class: u8) -> u8 {
+        (0..=255).find(|&tile| crate::movement::terrain_class(tile) == class).unwrap()
+    }
+
+    #[test]
+    fn the_insane_only_go_where_they_can_get() {
+        let (land, void) = (tile_of_class(1), tile_of_class(6));
+        // An island of 3 by 3, and one of a single tile.
+        for size in [1, 0] {
+            let near = |x: i16, y: i16| (x - 6).abs() <= size && (y - 6).abs() <= size;
+            let mut board = alone(|x, y| if near(x, y) { land } else { void }, (6, 6));
+            board.players[0].units[0].set_is_insane(true);
+            let mut q = OrderQueue::default();
+            let order = q.issue_insanity_wander(&board, 0, 1, 7).unwrap();
+            assert!(near(order.target_x, order.target_y));
+            assert_eq!((order.target_x, order.target_y) == (6, 6), size == 0);
+            for _ in 0..3 {
+                q.step_orders_for_player(&mut board, 0, &mut [4u8; 100]);
+            }
+            assert!(q.orders.is_empty() && !board.players[0].units[0].is_insane());
+        }
+    }
+
+    #[test]
+    fn a_unit_that_can_get_no_closer_waits() {
+        let (land, void) = (tile_of_class(1), tile_of_class(6));
+        let mut board = alone(|x, _| if x == 8 { void } else { land }, (7, 7));
+        let mut q = OrderQueue::default();
+        let order = StandingOrder {
+            player: 0,
+            unit_id: 1,
+            order_type: OrderType::MoveToTile,
+            target_x: 12,
+            target_y: 7,
+            target_unit_id: 0,
+            is_insanity: false,
+        };
+        q.issue_order(&board, order).unwrap();
+        let mut moves = [4u8; 100];
+        q.step_orders_for_player(&mut board, 0, &mut moves);
+        let unit = &board.players[0].units[0];
+        assert_eq!((unit.x(), unit.y(), moves[0]), (7, 7, 4));
     }
 
     #[test]

@@ -257,6 +257,32 @@ fn may_halt_on(board: &StrategicBoard, char_type: u8, (x, y): (i16, i16)) -> boo
     class != 6 && (class != 3 || char_type == 9)
 }
 
+/// Every tile a walker can get to in the end, its own first: over ground where it can halt, past
+/// trees, rocks and the traps it knows of. Units do not count, as they come and go.
+pub(crate) fn within_reach(board: &StrategicBoard, player: usize, char_type: u8, from: (i16, i16)) -> Vec<(i16, i16)> {
+    let mut tiles = vec![from];
+    let mut visited = vec![false; BOARD_CELLS];
+    let index = |(x, y): (i16, i16)| x as usize * BOARD_DIM + y as usize;
+    visited[index(from)] = true;
+    let mut next = 0;
+    while let Some(&(x, y)) = tiles.get(next) {
+        next += 1;
+        for (dx, dy) in HEADINGS {
+            let at = (x + dx, y + dy);
+            if in_playable_bounds(board, at.0, at.1)
+                && !visited[index(at)]
+                && !board.object_at(at.0, at.1)
+                && may_halt_on(board, char_type, at)
+                && trap_allows(board.traps[index(at)], player, false)
+            {
+                visited[index(at)] = true;
+                tiles.push(at);
+            }
+        }
+    }
+    tiles
+}
+
 /// Computes all reachable `(x, y)` destination coordinates for a unit at `(start_x, start_y)`
 /// belonging to `player_idx` with `moves` movement points (`sub_33EA4` at `0x33EA4`).
 pub fn reachable_tiles(
