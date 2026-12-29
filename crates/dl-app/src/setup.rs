@@ -1,6 +1,7 @@
 //! OG Setup (`setup_game_l2` `0x407FC`), Army Purchase (`VIEWARMY.GIF`), and Placement Bar (`0x36CC0`, `0x39050`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use dl_assets::gif::GifImage;
 use dl_assets::map::StrategicMap;
@@ -8,8 +9,10 @@ use dl_sim::board::StrategicBoard;
 use dl_sim::placement::setup_credits_scale;
 use dl_sim::traps::TrapType;
 
-use crate::font::{draw_og_text, draw_text, init_og_font};
-use crate::shop::Shop;
+use crate::font::{blit_sup1, draw_og_text, init_og_font};
+use crate::keys::Action;
+use crate::map_list::{MapClick, MapList};
+use crate::shop::{answer, draw_notice, Next, Shop};
 use crate::sprites::{load_bdm_frames, BdmFrame};
 use crate::viewport::Framebuffer;
 
@@ -25,7 +28,26 @@ pub enum SetupAction {
     CreditsPlus,
     CycleMoves,
     CycleLevel,
-    CycleMap,
+    MapList,
+}
+
+/// How many moves a turn allows, and `-1` for no limit (`0x40670`).
+const MOVES: [(i32, &str); 6] = [(1, "1"), (3, "3"), (5, "5"), (10, "10"), (20, "20"), (-1, "ALL")];
+
+/// How long a button stays in, and each picture of the door stands (`0x407FC`).
+const PRESS: Duration = Duration::from_millis(120);
+const DOOR: Duration = Duration::from_millis(100);
+/// A tick of the original's clock.
+const TICK: Duration = Duration::from_millis(10);
+
+const NO_PEOPLE: &str = "YOU MUST SELECT ONE HUMAN PLAYER.";
+const TO_MENU: &str = "DO YOU WANT TO RETURN TO THE MAIN MENU?";
+
+/// Gold runs up or down for as long as the button is held, faster and faster (`0x40DB4`).
+struct Gold {
+    step: i32,
+    rest: u32,
+    next: Instant,
 }
 
 /// Where the two ways on stand, in place of the original's one check mark: left, top, width
@@ -58,7 +80,7 @@ pub fn hit_test_setup(x: i32, y: i32) -> Option<SetupAction> {
     } else if (0xBB..=0x122).contains(&x) && (0x80..=0x94).contains(&y) {
         Some(SetupAction::CycleLevel)
     } else if (0xBB..=0x122).contains(&x) && (0x99..=0xAD).contains(&y) {
-        Some(SetupAction::CycleMap)
+        Some(SetupAction::MapList)
     } else {
         None
     }
@@ -88,7 +110,9 @@ pub fn available_maps(game_dir: &Path) -> Vec<String> {
 }
 
 pub struct SetupState {
+    game_dir: PathBuf,
     setup_gif: Option<GifImage>,
+    door: Vec<BdmFrame>,
     pub player_human: [bool; 2],
     pub credits: i32,
     pub moves_idx: usize,
@@ -97,10 +121,12 @@ pub struct SetupState {
     pub fast_buy: bool,
     pub maps: Vec<String>,
     pub map_idx: usize,
-    pub show_map_list: bool,
-    /// The first map shown in the list.
-    pub map_list_top: usize,
-    pub status_msg: String,
+    map_list: Option<MapList>,
+    pressed: Option<(SetupAction, Instant)>,
+    gold: Option<Gold>,
+    /// What is said in a box. The one about the menu asks.
+    notice: Option<&'static str>,
+    leaves: Option<Instant>,
 }
 
 impl SetupState {
@@ -115,7 +141,9 @@ impl SetupState {
             .or_else(|| maps.iter().position(|m| m.eq_ignore_ascii_case("SMALL01.MAP")))
             .unwrap_or(0);
         Self {
+            game_dir: game_dir.to_path_buf(),
             setup_gif,
+            door: load_bdm_frames(game_dir, "DRBUT"),
             player_human: [true, false],
             credits: 1000,
             moves_idx: 5,
@@ -123,22 +151,18 @@ impl SetupState {
             fast_buy: false,
             maps,
             map_idx,
-            show_map_list: false,
-            map_list_top: 0,
-            status_msg: String::new(),
+            map_list: None,
+            pressed: None,
+            gold: None,
+            notice: None,
+            leaves: None,
         }
     }
 
-    /// Moves a turn allows, `0` for no limit.
-    pub fn moves_limit(&self) -> i32 {
-        match self.moves_idx {
-            0 => 0,
-            1 => 1,
-            2 => 3,
-            3 => 5,
-            4 => 10,
-            _ => 20,
-        }
+    /// Moves a turn allows, `-1` for no limit. There is none against a computer (`0x407FC`), whatever
+    /// the button says.
+    pub fn moves_limit(&self, two_people: bool) -> i32 {
+        if two_people { MOVES[self.moves_idx].0 } else { -1 }
     }
 
     pub fn selected_map(&self) -> &str {
@@ -148,59 +172,175 @@ impl SetupState {
             .unwrap_or("MEDIUM05.MAP")
     }
 
-    /// Renders up to 20 `.MAP` filenames starting at `scroll_offset` using OG Font 0
-    /// at `(50, 33 + 7 * i)` (`map_check? @ 0x521E4`).
-    pub fn render_map_select_list(&self, fb: &mut Framebuffer, scroll_offset: usize) {
-        let mut y = 33i32;
-        for i in 0..20usize {
-            let idx = scroll_offset + i;
-            if idx >= self.maps.len() {
-                break;
-            }
-            draw_og_text(fb, 50, y, 0, &self.maps[idx]);
-            y += 7;
+    fn pick_map(&mut self, map: usize) {
+        self.map_idx = map;
+        if let Some(list) = &mut self.map_list {
+            list.show(&self.game_dir, &self.maps, map);
         }
     }
 
     /// The mouse wheel: along the list of maps if it is open, else to the next battle ground.
     pub fn wheel(&mut self, down: bool) {
         let count = self.maps.len();
-        if count == 0 {
-            return;
-        }
-        if self.show_map_list {
-            let last = count.saturating_sub(20);
-            self.map_list_top = if down { (self.map_list_top + 1).min(last) } else { self.map_list_top.saturating_sub(1) };
-        } else {
+        if let Some(list) = &mut self.map_list {
+            list.scroll(down, count);
+        } else if count > 0 && self.notice.is_none() {
             self.map_idx = (self.map_idx + if down { 1 } else { count - 1 }) % count;
         }
     }
 
-    pub fn handle_action(&mut self, action: SetupAction) -> Result<bool, String> {
-        self.status_msg.clear();
+    fn add_gold(&mut self, step: i32) {
+        self.credits = (self.credits + step).clamp(50, 10000);
+    }
+
+    pub fn handle_action(&mut self, action: SetupAction) -> Next {
+        self.pressed = Some((action, Instant::now()));
         match action {
             SetupAction::Start | SetupAction::FastBuy => {
                 self.fast_buy = action == SetupAction::FastBuy;
-                if !self.player_human[0] && !self.player_human[1] {
-                    self.status_msg = "YOU MUST SELECT ONE HUMAN PLAYER.".to_string();
-                    return Ok(false);
+                if self.player_human == [false; 2] {
+                    self.notice = Some(NO_PEOPLE);
+                } else {
+                    return Next::Place;
                 }
-                return Ok(true);
             }
             SetupAction::ToggleP1 => self.player_human[0] = !self.player_human[0],
             SetupAction::ToggleP2 => self.player_human[1] = !self.player_human[1],
-            SetupAction::CreditsMinus => self.credits = (self.credits - 100).max(100),
-            SetupAction::CreditsPlus => self.credits = (self.credits + 100).min(5000),
-            SetupAction::CycleMoves => self.moves_idx = (self.moves_idx + 1) % 6,
-            SetupAction::CycleLevel => self.computer_level = (self.computer_level + 1) % 5,
-            SetupAction::CycleMap => {
-                if !self.maps.is_empty() {
-                    self.map_idx = (self.map_idx + 1) % self.maps.len();
-                }
+            SetupAction::CreditsMinus | SetupAction::CreditsPlus => {
+                let step = if action == SetupAction::CreditsPlus { 5 } else { -5 };
+                self.add_gold(step);
+                self.gold = Some(Gold { step, rest: 20, next: Instant::now() + 20 * TICK });
             }
-            SetupAction::BackToMenu => {}
+            SetupAction::CycleMoves => self.moves_idx = (self.moves_idx + 1) % MOVES.len(),
+            SetupAction::CycleLevel => self.computer_level = (self.computer_level + 1) % 5,
+            SetupAction::MapList => {
+                self.map_list = Some(MapList::open(&self.game_dir, &self.maps, self.map_idx));
+            }
+            SetupAction::BackToMenu => self.notice = Some(TO_MENU),
         }
-        Ok(false)
+        Next::Click
+    }
+
+    /// Closes a box.
+    fn hear(&mut self, yes: bool) -> Next {
+        if self.notice.take() == Some(TO_MENU) && yes {
+            self.leaves = Some(Instant::now());
+        }
+        Next::Click
+    }
+
+    pub fn click(&mut self, x: i32, y: i32) -> Next {
+        if self.leaves.is_some() {
+            return Next::Stay;
+        }
+        if let Some(notice) = self.notice {
+            return answer(notice == TO_MENU, x, y).map_or(Next::Stay, |yes| self.hear(yes));
+        }
+        if let Some(list) = &mut self.map_list {
+            match list.click(x, y, self.maps.len()) {
+                MapClick::Nothing => return Next::Stay,
+                MapClick::Arrow => {}
+                MapClick::Map(map) => {
+                    self.pick_map(map);
+                    return Next::Stay;
+                }
+                MapClick::Close => self.map_list = None,
+            }
+            return Next::Click;
+        }
+        hit_test_setup(x, y).map_or(Next::Stay, |action| self.handle_action(action))
+    }
+
+    /// Ours: the original has no keys here.
+    pub fn key(&mut self, action: Action) -> Next {
+        if self.leaves.is_some() {
+            return Next::Stay;
+        }
+        if self.notice.is_some() {
+            return match action {
+                Action::Confirm | Action::Yes => self.hear(true),
+                Action::Back | Action::No => self.hear(false),
+                _ => Next::Stay,
+            };
+        }
+        match action {
+            Action::MapList | Action::Back | Action::Confirm if self.map_list.take().is_some() => Next::Click,
+            Action::MapList => self.handle_action(SetupAction::MapList),
+            Action::Back => self.handle_action(SetupAction::BackToMenu),
+            Action::Confirm => self.handle_action(SetupAction::Start),
+            _ => Next::Stay,
+        }
+    }
+
+    /// The mouse button is let go.
+    pub fn release(&mut self) {
+        self.gold = None;
+        if let Some(list) = &mut self.map_list {
+            list.release();
+        }
+    }
+
+    /// Whether the door has been shown to open, and the player is out.
+    pub fn has_left(&self, now: Instant) -> bool {
+        self.leaves.is_some_and(|since| now.saturating_duration_since(since) >= 6 * DOOR)
+    }
+
+    /// Goes on with what moves, and returns when there is a next picture to draw.
+    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        if self.leaves.is_some() {
+            return Some(DOOR / 4);
+        }
+        if let Some(wait) = self.map_list.as_mut().and_then(|list| list.tick(now, self.maps.len())) {
+            return Some(wait);
+        }
+        if let Some(gold) = &mut self.gold {
+            if now >= gold.next {
+                if gold.rest <= 5 {
+                    gold.step += 5 * gold.step.signum();
+                } else {
+                    gold.rest -= 1;
+                }
+                gold.next = now + gold.rest * TICK;
+                let step = gold.step;
+                self.add_gold(step);
+            }
+            return Some(TICK);
+        }
+        let (_, since) = self.pressed?;
+        if now.saturating_duration_since(since) >= PRESS {
+            self.pressed = None;
+            return Some(Duration::ZERO);
+        }
+        Some(PRESS / 4)
+    }
+
+    /// The button that is in (`0x41154`, `0x41244`, `0x40DB4`).
+    fn draw_press(&self, fb: &mut Framebuffer) {
+        let gold = self.gold.as_ref().map(|gold| {
+            if gold.step > 0 { SetupAction::CreditsPlus } else { SetupAction::CreditsMinus }
+        });
+        let Some(action) = gold.or(self.pressed.map(|(action, _)| action)) else { return };
+        let (from, to) = match action {
+            SetupAction::ToggleP1 => ([0, 118, 105, 22], (108, 25)),
+            SetupAction::ToggleP2 => ([0, 118, 105, 22], (108, 50)),
+            SetupAction::CycleMoves => ([0, 118, 105, 22], (187, 103)),
+            SetupAction::CycleLevel => ([0, 118, 105, 22], (187, 128)),
+            SetupAction::MapList => ([0, 118, 105, 22], (187, 153)),
+            SetupAction::CreditsPlus => ([135, 65, 27, 22], (226, 75)),
+            SetupAction::CreditsMinus => ([163, 65, 27, 22], (253, 75)),
+            _ => return,
+        };
+        blit_sup1(fb, from, to, false);
+    }
+
+    /// The door to the main menu (`0x407FC`).
+    fn draw_door(&self, fb: &mut Framebuffer, picture: usize) {
+        let (Some((w, _, dx, dy, pixels)), Some(gif)) = (self.door.get(picture), &self.setup_gif) else { return };
+        for (i, &index) in pixels.iter().enumerate().filter(|(_, &index)| index != 0) {
+            let (x, y) = ((i % *w as usize) as i32, (i / *w as usize) as i32);
+            let [r, g, b] = gif.palette[index as usize];
+            fb.fill_rect(160 + i32::from(*dx) + x, 189 + i32::from(*dy) + y, 1, 1, u32::from_be_bytes([0, r, g, b]));
+        }
     }
 
     /// Covers the check mark with the background from below it, and draws the two buttons,
@@ -226,7 +366,10 @@ impl SetupState {
         }
     }
 
-    pub fn render(&self, fb: &mut Framebuffer) {
+    pub fn render(&self, fb: &mut Framebuffer, now: Instant) {
+        if let Some(list) = &self.map_list {
+            return list.render(fb, &self.maps, self.map_idx);
+        }
         if let Some(gif) = &self.setup_gif {
             let cw = (gif.width as usize).min(fb.width);
             let ch = (gif.height as usize).min(fb.height);
@@ -244,14 +387,7 @@ impl SetupState {
 
         let p1_label = if self.player_human[0] { "HUMAN" } else { "COMPUTER" };
         let p2_label = if self.player_human[1] { "HUMAN" } else { "COMPUTER" };
-        let moves_label = match self.moves_idx {
-            0 => "ALL",
-            1 => "1",
-            2 => "3",
-            3 => "5",
-            4 => "10",
-            _ => "20",
-        };
+        let moves_label = MOVES[self.moves_idx].1;
         let level_label = match self.computer_level {
             0 => "HOPELESS",
             1 => "WEAK",
@@ -266,6 +402,7 @@ impl SetupState {
             .unwrap_or(self.selected_map());
 
         self.draw_ways_on(fb);
+        self.draw_press(fb);
 
         // Exact `setup_game` (0x40F68) OG Font 2 headings + Font 1 button values:
         draw_og_text(fb, 0x84, 2, 2, "SETUP");
@@ -286,20 +423,14 @@ impl SetupState {
         draw_og_text(fb, center_in_101(level_label), 135, 1, level_label);
         draw_og_text(fb, center_in_101(map_stem), 160, 1, map_stem);
 
-        if self.show_map_list {
-            fb.fill_rect(42, 26, 236, 152, 0x0010141E);
-            fb.stroke_rect(42, 26, 236, 152, 0x00FFD700);
-            self.render_map_select_list(fb, self.map_list_top);
+        if let Some(since) = self.leaves {
+            self.draw_door(fb, 2 + (now.saturating_duration_since(since).as_millis() / DOOR.as_millis()).min(5) as usize);
         }
-
-        if !self.status_msg.is_empty() {
-            let line_x = if crate::og_ui::word_fits_line(&self.status_msg, 26, 294) {
-                22
-            } else {
-                26
-            };
-            fb.fill_rect(20, 178, 280, 16, 0x0010141E);
-            draw_text(fb, line_x, 182, 1, 0x00FF8080, &self.status_msg);
+        if let Some(notice) = self.notice {
+            if notice == TO_MENU {
+                self.draw_door(fb, 1);
+            }
+            draw_notice(fb, notice, notice == TO_MENU);
         }
     }
 }
@@ -490,7 +621,7 @@ impl ArmyPurchaseState {
             }
         }
 
-        let moves_limit = setup.moves_limit();
+        let moves_limit = setup.moves_limit(setup.player_human == [true; 2]);
         let active_buyer = if setup.player_human[0] { 0 } else { 1 };
         Self {
             thselect_gif,
@@ -628,7 +759,99 @@ mod tests {
         assert_eq!(hit_test_setup(0x105, 0x50), Some(SetupAction::CreditsMinus));
         assert_eq!(hit_test_setup(0xD0, 0x70), Some(SetupAction::CycleMoves));
         assert_eq!(hit_test_setup(0xD0, 0x8A), Some(SetupAction::CycleLevel));
-        assert_eq!(hit_test_setup(0xD0, 0xA0), Some(SetupAction::CycleMap));
+        assert_eq!(hit_test_setup(0xD0, 0xA0), Some(SetupAction::MapList));
+    }
+
+    fn game_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game")
+    }
+
+    fn picture(setup: &SetupState, name: &str) -> Vec<u32> {
+        init_og_font(&game_dir());
+        let mut fb = Framebuffer::new(ViewMode::Battle);
+        setup.render(&mut fb, Instant::now());
+        if let Ok(to) = std::env::var("SHOW_DIR") {
+            let mut out = b"P6 320 200 255\n".to_vec();
+            out.extend(fb.pixels.iter().flat_map(|p| p.to_be_bytes()[1..].to_vec()));
+            std::fs::write(Path::new(&to).join(format!("setup-{name}.ppm")), out).unwrap();
+        }
+        fb.pixels
+    }
+
+    #[test]
+    fn there_is_no_limit_to_moves_against_a_computer() {
+        let mut setup = SetupState::load(&game_dir());
+        assert_eq!(MOVES[setup.moves_idx].1, "ALL");
+        setup.handle_action(SetupAction::CycleMoves);
+        assert_eq!((setup.moves_limit(false), setup.moves_limit(true)), (-1, 1));
+        assert_eq!(ArmyPurchaseState::from_setup(&game_dir(), &setup).moves_limit, -1);
+        setup.handle_action(SetupAction::ToggleP2);
+        assert_eq!(ArmyPurchaseState::from_setup(&game_dir(), &setup).moves_limit, 1);
+    }
+
+    #[test]
+    fn gold_runs_faster_while_the_button_is_held() {
+        let mut setup = SetupState::load(&game_dir());
+        assert_eq!(setup.click(0xEE, 0x50), Next::Click);
+        assert_eq!(setup.credits, 1005);
+        let mut now = Instant::now();
+        let mut run = |setup: &mut SetupState, ms: u64| {
+            for _ in 0..ms / 10 {
+                now += TICK;
+                setup.tick(now);
+            }
+        };
+        run(&mut setup, 1000);
+        let slow = setup.credits - 1005;
+        run(&mut setup, 2000);
+        assert!(slow > 0 && setup.credits - 1005 - slow > 4 * slow);
+        run(&mut setup, 10000);
+        assert_eq!(setup.credits, 10000);
+        setup.release();
+        assert_eq!(setup.click(0x105, 0x50), Next::Click);
+        setup.release();
+        run(&mut setup, 1000);
+        assert_eq!(setup.credits, 9995);
+        picture(&setup, "gold");
+    }
+
+    #[test]
+    fn a_map_is_picked_from_the_list() {
+        let mut setup = SetupState::load(&game_dir());
+        let first = picture(&setup, "screen");
+        setup.click(0xD0, 0xA0);
+        let list = picture(&setup, "maps");
+        assert_ne!(first, list);
+        assert_eq!(setup.click(60, 34 + 7 * 2), Next::Stay);
+        assert_eq!(setup.map_idx, setup.map_list.as_ref().unwrap().top + 2);
+        assert_ne!(picture(&setup, "other-map"), list);
+        // One line more than there is room for.
+        for _ in 0..3 {
+            setup.click(10, 110);
+        }
+        setup.release();
+        assert_eq!(setup.map_list.as_ref().unwrap().top, setup.maps.len() - 20);
+        assert_eq!(setup.click(120, 185), Next::Click);
+        assert!(setup.map_list.is_none());
+    }
+
+    #[test]
+    fn one_is_asked_before_going_back_to_the_menu() {
+        let mut setup = SetupState::load(&game_dir());
+        setup.key(Action::Back);
+        picture(&setup, "leave");
+        setup.key(Action::Back);
+        assert!(setup.notice.is_none() && setup.leaves.is_none());
+        setup.key(Action::Back);
+        setup.key(Action::Confirm);
+        picture(&setup, "door");
+        let now = Instant::now();
+        assert!(!setup.has_left(now) && setup.has_left(now + 7 * DOOR));
+        let mut setup = SetupState::load(&game_dir());
+        setup.player_human = [false; 2];
+        assert_eq!(setup.handle_action(SetupAction::Start), Next::Click);
+        picture(&setup, "nobody");
+        assert_eq!(setup.notice, Some(NO_PEOPLE));
     }
 
     #[test]
@@ -639,10 +862,10 @@ mod tests {
         }
         let mut setup = SetupState::load(&game_dir);
         assert!(setup.maps.iter().any(|m| m.eq_ignore_ascii_case("SMALL01.MAP")));
-        assert!(setup.handle_action(SetupAction::Start).unwrap());
+        assert_eq!(setup.handle_action(SetupAction::Start), Next::Place);
 
         let mut fb_og = Framebuffer::new(ViewMode::Battle);
-        setup.render(&mut fb_og);
+        setup.render(&mut fb_og, Instant::now());
         assert!(fb_og.pixels.iter().any(|&p| p != 0));
 
         let mut purchase = ArmyPurchaseState::from_setup(&game_dir, &setup);

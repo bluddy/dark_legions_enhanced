@@ -118,7 +118,7 @@ fn steps(since: Instant, now: Instant, step: Duration) -> usize {
     (now.saturating_duration_since(since).as_millis() / step.as_millis()) as usize
 }
 
-fn inside(x: i32, y: i32, [left, top, right, bottom]: [i32; 4]) -> bool {
+pub fn inside(x: i32, y: i32, [left, top, right, bottom]: [i32; 4]) -> bool {
     (left..=right).contains(&x) && (top..=bottom).contains(&y)
 }
 
@@ -695,7 +695,7 @@ mod tests {
 
     fn shop() -> ArmyPurchaseState {
         let mut setup = SetupState::load(&game_dir());
-        setup.handle_action(SetupAction::Start).unwrap();
+        setup.handle_action(SetupAction::Start);
         ArmyPurchaseState::from_setup(&game_dir(), &setup)
     }
 

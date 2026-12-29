@@ -1214,7 +1214,7 @@ mod tests {
         let game_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
         crate::font::init_og_font(&game_dir);
         let mut setup = SetupState::load(&game_dir);
-        setup.handle_action(SetupAction::Start).unwrap();
+        setup.handle_action(SetupAction::Start);
         let mut purchase = ArmyPurchaseState::from_setup(&game_dir, &setup);
         purchase.player_human = human;
         for p in 0..2 {

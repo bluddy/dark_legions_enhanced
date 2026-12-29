@@ -25,6 +25,7 @@ pub mod menu;
 pub mod og_ui;
 pub mod pal_cycle;
 pub mod lore;
+mod map_list;
 mod picker;
 mod placing;
 mod renderer;
@@ -100,7 +101,7 @@ use renderer::{
 use session::{ActionOutcome, GameSession};
 use og_ui::LockInput;
 use setup::{
-    hit_test_setup, ArmyPurchaseState, SetupAction, SetupState,
+    ArmyPurchaseState, SetupState,
 };
 use sprites::SpriteAtlas;
 use viewport::{
@@ -2051,7 +2052,7 @@ fn after_setup(cfg: &LauncherConfig, setup: &SetupState) -> AppState {
         map_name: setup.selected_map().to_string(),
         map,
         credits: setup.credits,
-        moves_limit: setup.moves_limit(),
+        moves_limit: setup.moves_limit(true),
         fast_buy: setup.fast_buy,
     };
     match Lobby::host(cfg, Offer::New(terms)) {
@@ -2703,17 +2704,14 @@ fn main() {
                     let size = window.inner_size();
                     let (ox, oy) =
                         window_to_og_coords(cursor_pos.0, cursor_pos.1, size.width, size.height);
-                    if let Some(action) = hit_test_setup(ox, oy) {
-                        if let Some(a) = &global_audio {
-                            a.play("BUTTON.RAW");
-                        }
-                        if action == SetupAction::BackToMenu {
-                            app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
-                        } else if let Ok(true) = s.handle_action(action) {
-                            app_state = after_setup(&cfg, s);
-                        }
-                        window.request_redraw();
+                    let next = s.click(ox, oy);
+                    if let (Next::Click | Next::Place, Some(a)) = (next, &global_audio) {
+                        a.play("BUTTON.RAW");
                     }
+                    if next == Next::Place {
+                        app_state = after_setup(&cfg, s);
+                    }
+                    window.request_redraw();
                 }
                 AppState::Purchase(p) => {
                     let size = window.inner_size();
@@ -3418,6 +3416,10 @@ fn main() {
                 if let AppState::Editor(editor) = &mut app_state {
                     editor.release();
                 }
+                if let AppState::Setup(setup) = &mut app_state {
+                    setup.release();
+                    window.request_redraw();
+                }
                 if let AppState::Playing(p) = &mut app_state {
                     if p.roster.as_mut().is_some_and(roster::Roster::release) {
                         window.request_redraw();
@@ -3628,24 +3630,18 @@ fn main() {
                             }
                             _ => {}
                         },
-                        AppState::Setup(s) => match cfg.keys.find(&[Group::Army, Group::Menu], code) {
-                            Some(Action::MapList) => {
-                                s.show_map_list = !s.show_map_list;
-                                window.request_redraw();
-                            }
-                            Some(Action::Back) => {
-                                app_state =
-                                    AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
-                                window.request_redraw();
-                            }
-                            Some(Action::Confirm) => {
-                                if let Ok(true) = s.handle_action(SetupAction::Start) {
-                                    app_state = after_setup(&cfg, s);
-                                    window.request_redraw();
+                        AppState::Setup(s) => {
+                            if let Some(action) = cfg.keys.find(&[Group::Army, Group::Menu], code) {
+                                let next = s.key(action);
+                                if let (Next::Click, Some(a)) = (next, &global_audio) {
+                                    a.play("BUTTON.RAW");
                                 }
+                                if next == Next::Place {
+                                    app_state = after_setup(&cfg, s);
+                                }
+                                window.request_redraw();
                             }
-                            _ => {}
-                        },
+                        }
                         AppState::Purchase(p) => {
                             if p.is_typing() {
                                 p.type_name(event.text.as_deref().unwrap_or_default(), &cfg.game_dir);
@@ -4186,7 +4182,7 @@ fn main() {
                     }
                     AppState::Setup(s) => {
                         let mut f = Framebuffer::new(ViewMode::Battle);
-                        s.render(&mut f);
+                        s.render(&mut f, std::time::Instant::now());
                         f
                     }
                     AppState::Purchase(p) => {
@@ -4758,6 +4754,23 @@ fn main() {
                             scene_dirty = true;
                             window.request_redraw();
                             ControlFlow::WaitUntil(std::time::Instant::now() + wait)
+                        }
+                        None => ControlFlow::Wait,
+                    });
+                }
+                AppState::Setup(setup) => {
+                    let now = std::time::Instant::now();
+                    if setup.has_left(now) {
+                        app_state = AppState::OgMenu(Box::new(OgMainMenu::load(&cfg.game_dir)));
+                        scene_dirty = true;
+                        window.request_redraw();
+                        return;
+                    }
+                    elwt.set_control_flow(match setup.tick(now) {
+                        Some(wait) => {
+                            scene_dirty = true;
+                            window.request_redraw();
+                            ControlFlow::WaitUntil(now + wait)
                         }
                         None => ControlFlow::Wait,
                     });
