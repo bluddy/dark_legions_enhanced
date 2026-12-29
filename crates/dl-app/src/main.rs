@@ -1398,6 +1398,8 @@ impl PlayingState {
                 self.perform(GameAction::TrollToggle { slot: slot as u8 });
                 self.status_msg.clear();
             }
+            // A Teleport is a move (BF-50).
+            9 | 12 | 13 if self.session.out_of_moves() => self.status_msg = NO_MOVES.to_string(),
             9 => {
                 // `char_use_special @ 0x4FE08`: Water Elemental water-teleport (hp > 20, moves_left >= 4).
                 let moves_left = self
@@ -3406,7 +3408,7 @@ fn main() {
                                     } else if let Some(order) = order_of_cursor(p.active_cursor) {
                                         // `move_check` cases 13..16.
                                         p.issue_order_for_selected(order);
-                                    } else if p.session.moves_per_turn_limit > 0 && p.session.moves_remaining <= 0 {
+                                    } else if p.session.out_of_moves() {
                                         p.selected_slot = None;
                                         p.reachable.clear();
                                         p.status_msg = NO_MOVES.to_string();

@@ -515,9 +515,14 @@ impl GameSession {
         self.turn_moves.get(player).and_then(|v| v.get(slot)).copied().unwrap_or(0)
     }
 
+    /// Whether the player has made all the moves a turn may have.
+    pub fn out_of_moves(&self) -> bool {
+        self.moves_per_turn_limit > 0 && self.moves_remaining <= 0
+    }
+
     /// The way a unit would take to a tile, as far as it would get.
     pub fn plan_move(&self, player: usize, slot: usize, dest: (i16, i16), alert: bool) -> Option<Route> {
-        if self.moves_per_turn_limit > 0 && self.moves_remaining <= 0 {
+        if self.out_of_moves() {
             return None;
         }
         plan_route(&self.board, player, slot, dest, self.moves_left(player, slot), alert)
@@ -677,6 +682,10 @@ impl GameSession {
                     self.spring_trap(player, new_slot, trap_byte);
                 }
                 ActionOutcome::Summoned { slot: new_slot, trap }
+            }
+            // The original does not ask, and then has no limit for the rest of the turn (BF-50).
+            GameAction::Teleport { .. } if self.out_of_moves() => {
+                Rejected("YOU HAVE EXHAUSTED ALL YOUR MOVES FOR THIS TURN.")
             }
             GameAction::Teleport { slot, x, y } => {
                 let (slot, x, y) = (slot as usize, x as i16, y as i16);
@@ -1491,5 +1500,17 @@ mod tests {
         let outcome = session.perform(0, GameAction::Teleport { slot: 1, x: 14, y: 12 }, None);
         assert!(matches!(outcome, ActionOutcome::Teleported(MoveOutcome::Moved)), "{outcome:?}");
         assert_eq!(session.moves_remaining, 2);
+    }
+
+    #[test]
+    fn nobody_teleports_with_no_moves_left() {
+        let mut session = seer_and_illusion(1);
+        session.move_unit_and_sync(0, 0, 21, 20, None);
+        assert!(session.out_of_moves());
+        let life = session.board.players[0].units[1].hp();
+        let outcome = session.perform(0, GameAction::Teleport { slot: 1, x: 14, y: 12 }, None);
+        assert!(matches!(outcome, ActionOutcome::Rejected(_)), "{outcome:?}");
+        let unit = &session.board.players[0].units[1];
+        assert_eq!((unit.x(), unit.y(), unit.hp(), session.moves_remaining), (12, 12, life, 0));
     }
 }

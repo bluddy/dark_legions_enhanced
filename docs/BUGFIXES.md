@@ -52,3 +52,4 @@ comments use (`BF-n`).
 | 47 | Wraith | A one-handed blow showed it standing for a moment between reaching out and drawing back. |
 | 48 | Computer's Orc | It never thrust as long as it could pay for a swing. |
 | 49 | Maps | The first tree or rock of every map was missing, and one could walk through where it should be. |
+| 50 | Moves per turn | With none left one could still teleport, and after that move without limit until the turn ended. |
