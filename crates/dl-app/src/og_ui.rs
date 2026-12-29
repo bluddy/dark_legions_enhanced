@@ -297,19 +297,6 @@ pub fn blit_2d_strip(src_row: &[u8], dst_row: &mut [u8], step: usize, max_w: usi
     }
 }
 
-/// Fades a 768-byte VGA palette down to 75% (`* 3 / 4`) by 1 per step (`gfx_fade_palette_to_75pct` `0x142B8`).
-pub fn fade_palette_to_75pct_step(pal: &mut [u8], orig_pal: &[u8]) -> bool {
-    let mut changed = false;
-    for (p, &orig) in pal.iter_mut().zip(orig_pal.iter()) {
-        let target = ((3 * orig as u16) >> 2) as u8;
-        if *p > target {
-            *p -= 1;
-            changed = true;
-        }
-    }
-    changed
-}
-
 /// Computes `(dx, dy)` screen-shake jitter rect (`gfx_play_screen_shake_or_effect` `0x1CD7C`).
 pub fn screen_shake_jitter(jx: i32, jy: i32, flip: bool) -> (i32, i32, i32, i32) {
     if flip {

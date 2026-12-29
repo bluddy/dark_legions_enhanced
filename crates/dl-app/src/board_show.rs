@@ -80,6 +80,8 @@ pub struct Shot {
     pub noises: Vec<String>,
     /// How far the ground shakes, in pixels.
     pub shake: i32,
+    /// How many steps darker the whole picture is, out of [`DARKEST`].
+    pub dark: u32,
     /// How far the screen has gone up to make way for the void, in pixels. At 200 only that is
     /// seen, with the puppets in it.
     pub risen: i32,
@@ -89,6 +91,9 @@ pub struct Shot {
 
 /// The pictures it takes for the dead to dissolve. The original did it as fast as it could.
 pub const DISSOLVED: u32 = 6;
+
+/// The steps it takes the brightest colour to get to three quarters (`0x142B8`).
+pub const DARKEST: u32 = 16;
 
 /// Sheets, loaded when they are first needed.
 pub struct Sheets {
@@ -218,6 +223,7 @@ struct Stage<'a> {
     /// Pictures that make a noise whenever they are shown (`0x18850`).
     noisy: Vec<(&'static [u8], String)>,
     shake: i32,
+    dark: u32,
     geo: Geometry,
 }
 
@@ -271,7 +277,7 @@ fn way(from: Tile, to: Tile) -> u8 {
 impl<'a> Stage<'a> {
     fn new(scene: StrategicBoard, viewer: usize, actor: usize, cam: (i32, i32), sheets: &'a mut Sheets) -> Self {
         let sight = scene.compute_visibility_grid(viewer);
-        Self { sheets, viewer, actor, scene: Rc::new(scene), sight, cam, shots: VecDeque::new(), sounds: Vec::new(), noisy: Vec::new(), shake: 0, geo: Geometry::ORIGINAL }
+        Self { sheets, viewer, actor, scene: Rc::new(scene), sight, cam, shots: VecDeque::new(), sounds: Vec::new(), noisy: Vec::new(), shake: 0, dark: 0, geo: Geometry::ORIGINAL }
     }
 
     fn unit(&self, player: usize, slot: usize) -> Unit {
@@ -342,6 +348,7 @@ impl<'a> Stage<'a> {
             sounds: std::mem::take(&mut self.sounds),
             noises: Vec::new(),
             shake: self.shake,
+            dark: self.dark,
             risen: 0,
             dissolved: 0,
         });
@@ -1007,6 +1014,7 @@ impl<'a> Stage<'a> {
             .collect();
         if self.sees_unit(player, &demon, from) {
             self.look_at(&[from]);
+            self.darken();
             self.lift(from);
             self.sounds.push(special(14, 1));
             let stem = if demon.is_zombie() { "DEMSZ" } else { "DEMS" };
@@ -1022,6 +1030,7 @@ impl<'a> Stage<'a> {
             return;
         } else {
             self.look_at(&hurt);
+            self.darken();
             self.sounds.extend([special(14, 1), special(14, 0)]);
         }
         for i in (0..16).rev() {
@@ -1029,6 +1038,19 @@ impl<'a> Stage<'a> {
             self.shoot(Vec::new(), 3);
         }
         self.shake = 0;
+        // Light comes back as fast as the screen can show it (`0x14198`).
+        for dark in (0..DARKEST).step_by(4).rev() {
+            self.dark = dark;
+            self.shoot(Vec::new(), 6);
+        }
+    }
+
+    /// The whole picture goes darker, two ticks a step (`0x142B8`).
+    fn darken(&mut self) {
+        for dark in (4..=DARKEST).step_by(4) {
+            self.dark = dark;
+            self.shoot(Vec::new(), 8);
+        }
     }
 
     fn troll(&mut self, event: &Event, slot: usize) {
@@ -1443,6 +1465,7 @@ pub(crate) mod tests {
         let scream = GameAction::DemonScream { slot: 0 };
         let shots = from_afar(14, scream, 80, "far-scream");
         assert!(heard(&shots, "SPEC140.RAW") && shots.iter().any(|shot| shot.shake > 0));
+        assert!(shots.iter().all(|shot| shot.shake == 0 || shot.dark == DARKEST) && shots.last().unwrap().dark == 0);
         assert!(from_afar(14, scream, 90, "far-scream").is_empty());
         let shots = from_afar(0, GameAction::WizardFreeze { slot: 0, x: 40, y: 40 }, 80, "far-freeze");
         assert!(heard(&shots, "SPEC02.RAW") && shots.last().unwrap().scene.players[0].units[0].is_frozen());

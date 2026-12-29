@@ -4617,6 +4617,9 @@ fn main() {
                         if let (true, Some(shot), Some(atlas)) = (on_board, p.shot(), &p.atlas) {
                             renderer::render_void(&mut f, atlas, shot.risen, &shot.puppets);
                         }
+                        if let Some(shot) = p.shot().filter(|shot| on_board && shot.dark > 0) {
+                            renderer::dim(&mut f, shot.dark);
+                        }
                         f
                     }
                 };

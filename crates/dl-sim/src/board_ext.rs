@@ -522,28 +522,6 @@ pub fn area_banish_or_kill_petrified(board: &mut StrategicBoard, cx: i16, cy: i1
     count
 }
 
-/// Sets visibility bit `0x02` on both players' fog grids for special tiles with `0 < occ < 200`
-/// (`board_reveal_special_tiles_for_both_players` `0x3C8B0`).
-pub fn reveal_special_tiles_for_both_players(
-    board: &StrategicBoard,
-    vis_p0: &mut [u8],
-    vis_p1: &mut [u8],
-    coords: &[(u8, u8)],
-) {
-    for &(y, x) in coords {
-        let occ = board.occupancy_at(x as usize, y as usize).unwrap_or(0);
-        if occ > 0 && occ < 200 {
-            let idx = (x as usize) * BOARD_DIM + (y as usize);
-            if idx < vis_p0.len() {
-                vis_p0[idx] |= 0x02;
-            }
-            if idx < vis_p1.len() {
-                vis_p1[idx] |= 0x02;
-            }
-        }
-    }
-}
-
 /// Returns `true` if any unit within `[-6..=+6]` of `(y, x)` lacks bit `0x02` and is not a Phantom/wall
 /// (`board_has_non_wall_unit_in_radius6` `0x3C92C`).
 pub fn has_non_wall_unit_in_radius6(
@@ -729,10 +707,7 @@ mod tests {
         assert_eq!(area_banish_or_kill_petrified(&mut board, 5, 5, 0), 1);
 
         let mut vis0 = vec![0u8; BOARD_CELLS];
-        let mut vis1 = vec![0u8; BOARD_CELLS];
-        reveal_special_tiles_for_both_players(&board, &mut vis0, &mut vis1, &[(5, 5)]);
-        assert_eq!(vis0[5 * BOARD_DIM + 5] & 0x02, 0x02);
-        assert_eq!(vis1[5 * BOARD_DIM + 5] & 0x02, 0x02);
+        vis0[5 * BOARD_DIM + 5] |= 0x02;
         assert!(!has_non_wall_unit_in_radius6(&board, &vis0, 5, 5));
         let mut fc = 15u8;
         advance_anim_frame_counter(&mut fc);

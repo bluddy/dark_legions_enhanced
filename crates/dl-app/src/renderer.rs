@@ -578,6 +578,17 @@ pub fn shake(fb: &mut Framebuffer, dx: i32, dy: i32) {
     }
 }
 
+/// Takes steps off every colour, but no more than a quarter of it (`0x142B8`). The original's colours
+/// go to 63, so a step is four of ours.
+pub fn dim(fb: &mut Framebuffer, steps: u32) {
+    for pixel in &mut fb.pixels {
+        *pixel = [16, 8, 0].iter().fold(0, |sum, shift| {
+            let colour = *pixel >> shift & 0xFF;
+            sum | colour.saturating_sub(4 * steps).max(colour * 3 / 4) << shift
+        });
+    }
+}
+
 /// Puts part of another picture of the same size over this one, `part` of `whole`, dot by dot in
 /// the original's order (`0x3EFAC`).
 pub fn dissolve(fb: &mut Framebuffer, into: &Framebuffer, part: u32, whole: u32) {
