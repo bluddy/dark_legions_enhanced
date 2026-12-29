@@ -203,7 +203,9 @@ impl StrategicBoard {
             }
             let ux = unit.x() as isize;
             let uy = unit.y() as isize;
-            let true_sight = unit.is_true_seer();
+            // A frozen Seer still sees (`37`), and the original forgets to ask whether that one is
+            // an imitation.
+            let true_sight = unit.is_true_seer() || unit.is_frozen() && unit.char_type() == 37;
 
             for y in (uy - 6).max(min_y)..=(uy + 6).min(max_y) {
                 for x in (ux - 6).max(min_x)..=(ux + 6).min(max_x) {
@@ -234,6 +236,18 @@ impl StrategicBoard {
                     }
                     vis[xy_idx] |= 0x01;
                 }
+            }
+        }
+        // Rocks are drawn wherever they are, and a Troll among them must look like the others. One
+        // knows one's own traps, too (`0x3DC78`).
+        for unit in self.players.iter().flat_map(|p| &p.units).filter(|unit| unit.is_rock()) {
+            if let Some(seen) = vis.get_mut(unit.x() as usize * BOARD_DIM + unit.y() as usize) {
+                *seen |= SEES_UNIT;
+            }
+        }
+        for (seen, trap) in vis.iter_mut().zip(&self.traps) {
+            if *trap != 0 && usize::from((trap & 0x20) >> 5) == player {
+                *seen |= 0x04;
             }
         }
         vis
@@ -299,5 +313,39 @@ mod tests {
             assert!(board.terrain_at(0, 0).is_some());
             assert!(board.trap_at(0, 0).is_some());
         }
+    }
+
+    #[test]
+    fn rocks_and_ones_own_traps_are_seen_from_afar_and_a_frozen_seer_sees() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game/SLOT0.QGM");
+        let saved = SavedGame::parse(&std::fs::read(path).unwrap()).unwrap();
+        let mut board = StrategicBoard::from_saved_game(&saved).unwrap();
+        (board.width, board.height) = (100, 100);
+        board.occupancy.fill(0);
+        board.traps.fill(0);
+        for player in &mut board.players {
+            player.units.iter_mut().for_each(crate::board_ext::clear_unit_slot);
+        }
+        let mut put = |player: usize, form: u8, x: i16| {
+            let unit = &mut board.players[player].units[0];
+            (unit.raw[0], unit.raw[1], unit.raw[5], unit.raw[6]) = (form, form, 20, 20);
+            unit.set_x(x);
+            unit.set_y(40);
+            board.occupancy[x as usize * BOARD_DIM + 40] = player as u16 * 100 + 1;
+        };
+        put(0, 7, 20);
+        put(1, 6, 60);
+        let at = |x: usize| x * BOARD_DIM + 40;
+        (board.traps[at(70)], board.traps[at(71)]) = (17, 17 | 0x20);
+        let sight = |board: &StrategicBoard| board.compute_visibility_grid(0);
+        assert_eq!([60, 70, 71].map(|x| sight(&board)[at(x)]), [0, 4, 0]);
+        board.players[1].units[0].set_char_type(97);
+        assert_eq!(sight(&board)[at(60)], SEES_UNIT);
+        board.players[0].units[0].set_char_type(37);
+        board.players[0].units[0].set_frozen_turns(3);
+        assert_ne!(sight(&board)[at(22)] & TRUE_SIGHT, 0);
+        // Any other does not.
+        board.players[0].units[0].set_char_type(33);
+        assert_eq!(sight(&board)[at(22)] & TRUE_SIGHT, 0);
     }
 }

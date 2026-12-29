@@ -445,7 +445,8 @@ pub fn og_3d_pick_unit_tile(
             }
             let owner = if occ <= 100 { 0usize } else { 1usize };
             let slot = if occ <= 100 { (occ - 1) as usize } else { (occ - 101) as usize };
-            let (anchor_x, anchor_y) = geo.anchor(dx, dy, owner);
+            let is_rock = board.unit_at(tx as usize, ty as usize).is_some_and(|unit| unit.is_rock());
+            let (anchor_x, anchor_y) = geo.anchor(dx, dy, if is_rock { 0 } else { owner });
             let hit = if let (Some(a), Some(unit)) = (
                 atlas,
                 board.players.get(owner).and_then(|p| p.units.get(slot)),
@@ -802,7 +803,9 @@ pub fn render_strategic_og_7x7(
                     draw_tile_outline(fb, atlas, geo, dx, dy as i32, (fill, edge));
                 }
                 let owner = if occ <= 100 { 0usize } else { 1usize };
-                let (sx, sy) = geo.anchor(dx, dy as i32, owner);
+                // A Troll that is a rock stands where rocks stand (`0x1D970`).
+                let is_rock = board.unit_at(ux, uy).is_some_and(|unit| unit.is_rock());
+                let (sx, sy) = geo.anchor(dx, dy as i32, if is_rock { 0 } else { owner });
                 queue.add_if_visible(
                     &vis,
                     BoardDrawObject {
@@ -885,7 +888,9 @@ pub fn render_strategic_og_7x7(
             unit.and_then(|unit| a.figure(unit, owner))
         };
         if let Some(s) = figure {
-            if shadows && !(owner == 2 && ROCKS.contains(&obj.sprite_id)) {
+            // A Troll must not give itself away among them.
+            let is_rock = unit.map_or(ROCKS.contains(&obj.sprite_id), |unit| unit.is_rock());
+            if shadows && !is_rock {
                 let shadow = unit.map_or(Shadow::Feet, |unit| Shadow::of_form(unit.form()));
                 draw_shadow(fb, s, obj.screen_x.into(), obj.screen_y.into(), shadow);
             }
