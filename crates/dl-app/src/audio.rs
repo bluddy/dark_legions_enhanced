@@ -154,21 +154,23 @@ pub struct AudioEngine {
     pub music_mode: MusicMode,
     pub sfx_volume: f32,
     /// How loud each of [`Lasting`] is to be, up to 127, and what plays it.
-    loops: [(u8, Option<Sink>); 3],
+    loops: [(u8, Option<Sink>); 4],
     /// The last song, counted within [`SONGS`]. None has been played at first.
     song: Option<usize>,
 }
 
 /// Sounds that go on until they are told to stop: the wind over what nobody can cross (`0x55324`),
-/// water (`0x551D8`), and the fire in the main menu (`0x12FB8`).
+/// water (`0x551D8`), the fire in the main menu (`0x12FB8`), and what tells how loud sounds are
+/// while their slider is held (`0x4974C`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lasting {
     Wind,
     Water,
     Fire,
+    Volume,
 }
 
-const LASTING: [&str; 3] = ["EDGE.RAW", "WATERL.RAW", "MENUF.RAW"];
+const LASTING: [&str; 4] = ["EDGE.RAW", "WATERL.RAW", "MENUF.RAW", "VOLUME.RAW"];
 
 /// Songs for the board (`0x52DF0`) and for fights (`0x52E00`). Both go by the same count.
 /// The original's board list has CD twice and EF nowhere (`0x52DF0`); EF has the second place

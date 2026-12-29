@@ -7,7 +7,7 @@ use dl_sim::unit::{Unit, PLAYER_UNITS_SIZE, UNIT_SIZE};
 use dl_net::protocol::{GameAction, NetMessage, OgMovePacket, OPCODE_MOVE};
 use dl_net::transport::NetTransport;
 use dl_sim::board::{StrategicBoard, BOARD_DIM};
-use dl_sim::board_ext::find_shortest_path;
+use dl_sim::board_ext::{area_banish_or_kill_petrified, find_shortest_path};
 use dl_sim::movement::{decode_unit_id, enter_tile, plan_route, remove_unit, MoveOutcome, Route};
 use dl_sim::orders::{OrderQueue, OrderType, StandingOrder};
 use dl_sim::specials::{
@@ -50,7 +50,7 @@ pub enum ActionOutcome {
     WizardHit { killed: bool },
     /// `trap`: the enemy's trap it appeared on, which has gone off.
     Summoned { slot: usize, trap: Option<u8> },
-    Scream { hits: usize, banished: usize },
+    Scream { hits: usize },
     TrollToggled { to_rock: bool },
     DisarmFailed { thief_died: bool },
     OrderCancelled(Option<OrderType>),
@@ -318,6 +318,25 @@ impl GameSession {
         result
     }
 
+    /// A Seer that has got somewhere, by a fight too, sees through the illusions around it, and
+    /// they are gone (the end of `0x36F2C` and `0x2918C`).
+    pub fn see_through(&mut self, player: usize, slot: usize) {
+        let unit = &self.board.players[player].units[slot];
+        if unit.hp() == 0 || !unit.is_true_seer() {
+            return;
+        }
+        let (x, y) = (unit.x(), unit.y());
+        let place = self.events.as_ref().map(Vec::len);
+        let gone = self.watched(player, Happening::Recovery, |s| {
+            let gone = area_banish_or_kill_petrified(&mut s.board, x, y, player);
+            s.bury_dead();
+            gone
+        });
+        if let (0, Some(place), Some(events)) = (gone, place, &mut self.events) {
+            events.truncate(place);
+        }
+    }
+
     /// Lets a trap work on a unit (`0x3AA84`). The trap stays where it is. Returns whether the unit died.
     fn spring_trap(&mut self, player: usize, slot: usize, trap_byte: u8) -> bool {
         self.watched(player, Happening::Trap { slot, trap_byte }, |s| s.work_trap(player, slot, trap_byte))
@@ -383,6 +402,7 @@ impl GameSession {
                     self.board.traps[tile] |= 0x40;
                     self.spring_trap(player_idx, slot, trap_byte);
                     self.bury_dead();
+                    self.see_through(player_idx, slot);
                     None
                 }
                 Deed::Action(action) => match (self.apply_action(player_idx, action), action) {
@@ -534,6 +554,9 @@ impl GameSession {
                 self.spring_trap(player_idx, slot_idx, trap_byte);
             }
             self.bury_dead();
+            if !matches!(outcome, MoveOutcome::EnteredCombat { .. }) {
+                self.see_through(player_idx, slot_idx);
+            }
             if let Some(transport) = net {
                 let pkt = OgMovePacket {
                     opcode: OPCODE_MOVE,
@@ -664,6 +687,8 @@ impl GameSession {
                 if let Some(m) = self.turn_moves[player].get_mut(slot) {
                     *m = 0;
                 }
+                // It is one of the turn's moves (`0x36F2C`).
+                self.moves_remaining = (self.moves_remaining - 1).max(0);
                 if let MoveOutcome::TriggeredTrap { trap_byte } = outcome {
                     self.spring_trap(player, slot, trap_byte);
                 }
@@ -678,17 +703,7 @@ impl GameSession {
                 let Some(hits) = execute_demon_scream(&mut self.board, player, slot) else {
                     return Rejected("NEED >20 HP");
                 };
-                let (x, y) = self.board.players[player]
-                    .units
-                    .get(slot)
-                    .map_or((0, 0), |u| (u.x(), u.y()));
-                let banished = dl_sim::board_ext::area_banish_or_kill_petrified(
-                    &mut self.board,
-                    x,
-                    y,
-                    player,
-                );
-                ActionOutcome::Scream { hits, banished }
+                ActionOutcome::Scream { hits }
             }
             GameAction::TrollToggle { slot } => {
                 match execute_troll_rock_toggle(&mut self.board, player, slot as usize) {
@@ -1438,5 +1453,43 @@ mod tests {
         assert_eq!(s.orders.orders, [order(escort, OrderType::EscortUnit, 0)]);
         s.begin_player_turn(0);
         assert_eq!(s.notices, ["YOUR ESCORTEE HAS BEEN KILLED. ORDER CANCELLED."]);
+    }
+
+    /// A Seer and an illusion eight tiles away.
+    fn seer_and_illusion(limit: i32) -> GameSession {
+        let mut session = crate::board_show::tests::field(&[(0, 7, (20, 20)), (0, 13, (12, 12)), (1, 3, (28, 20))]);
+        session.board.players[1].units[0].raw[0x15] = 1;
+        (session.moves_per_turn_limit, session.moves_remaining) = (limit, limit);
+        session
+    }
+
+    #[test]
+    fn a_seer_sees_through_illusions_where_it_arrives() {
+        let mut session = seer_and_illusion(0);
+        session.move_unit_and_sync(0, 0, 21, 20, None);
+        assert!(session.board.players[1].units[0].hp() > 0, "seven tiles off");
+        session.move_unit_and_sync(0, 0, 22, 20, None);
+        assert_eq!(session.board.players[1].units[0].hp(), 0);
+        assert_eq!(session.board.occupancy_at(28, 20), Some(0));
+    }
+
+    #[test]
+    fn a_scream_does_not_dispel_illusions() {
+        let mut session = seer_and_illusion(0);
+        session.board.players[0].units[0].set_char_type(14);
+        session.board.players[0].units[0].raw[1] = 14;
+        session.board.players[0].units[0].set_max_hp(100);
+        session.board.players[0].units[0].set_hp(100);
+        enter_tile(&mut session.board, 0, 0, 23, 20);
+        assert_eq!(session.perform(0, GameAction::DemonScream { slot: 0 }, None), ActionOutcome::Scream { hits: 0 });
+        assert!(session.board.players[1].units[0].hp() > 0);
+    }
+
+    #[test]
+    fn a_teleport_is_one_of_the_turns_moves() {
+        let mut session = seer_and_illusion(3);
+        let outcome = session.perform(0, GameAction::Teleport { slot: 1, x: 14, y: 12 }, None);
+        assert!(matches!(outcome, ActionOutcome::Teleported(MoveOutcome::Moved)), "{outcome:?}");
+        assert_eq!(session.moves_remaining, 2);
     }
 }

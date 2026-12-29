@@ -621,3 +621,6 @@ pub const RUBBLE: [&[u8]; 15] = [
 /// How far left of the middle each picture of `TVOID` goes (`0x98326`).
 pub const VOID_X: [i32; 23] =
     [28, 26, 29, 28, 45, 74, 112, -15, 140, -33, 149, -13, 149, -13, 106, -14, 89, 57, 48, 51, 15, 14, 10];
+
+/// A Seer looking about at the end of its way, by player (`0x96696`, `0x9668E`).
+pub const GAZE: [&[u8]; 2] = [&[39, 40, 28, 41, 42, 43, 44, 45, 23], &[16, 17, 18, 19, 20, 21, 22, 0]];

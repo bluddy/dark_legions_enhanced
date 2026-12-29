@@ -1154,8 +1154,6 @@ pub fn render_strategic_hud(
     selected_slot: Option<usize>,
     moves_left: u8,
     status_msg: &str,
-    chat_active: bool,
-    chat_buf: &str,
 ) {
     let w = fb.width as i32;
     let scale_x = fb.width as f32 / 320.0;
@@ -1225,12 +1223,6 @@ pub fn render_strategic_hud(
     crate::font::draw_og_text(fb, (132.0 * scale_x) as i32, 3, 0, &summary);
     if !status_msg.is_empty() {
         crate::font::draw_og_text(fb, 6, 44, 0, status_msg);
-    }
-
-    if chat_active {
-        fb.fill_rect(6, 54, (w - 12).min(300), 16, 0x00141A26);
-        fb.stroke_rect(6, 54, (w - 12).min(300), 16, 0x0066E0FF);
-        crate::font::draw_og_text(fb, 10, 58, 0, &format!("{chat_buf}"));
     }
 }
 

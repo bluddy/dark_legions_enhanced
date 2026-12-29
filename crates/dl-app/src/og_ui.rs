@@ -1,26 +1,10 @@
 //! OG UI, 2D blitter/dissolve primitives, polygon hit-testing, key config,
 //! chat/text input, roster hit-testing, and Silicon Knights / SSI credits (`0x11264`..`0x51A3C`).
 
+use crate::font::draw_og_text;
 use crate::keys::{Action, KeyMap};
 use dl_sim::specials::SpecialCheck;
 use crate::viewport::Framebuffer;
-
-/// OG `byte_998B7` default keybinding scancodes for Player 1 and Player 2 (`ui_reset_default_keys` `0x4CA88`).
-pub const DEFAULT_KEYS_P1: [u8; 10] = [17, 18, 32, 46, 45, 44, 30, 16, 57, 31];
-pub const DEFAULT_KEYS_P2: [u8; 10] = [72, 73, 77, 81, 80, 79, 75, 71, 78, 28];
-
-pub const KEY_ENTRY_LABELS: [&str; 10] = [
-    "NORTH KEY ",
-    "N.EAST KEY",
-    "EAST KEY  ",
-    "S.EAST KEY",
-    "SOUTH KEY ",
-    "S.WEST KEY",
-    "WEST KEY  ",
-    "N.WEST KEY",
-    "SPECIAL 1 ",
-    "SPECIAL 2 ",
-];
 
 /// OG `dword_4A420` 26 spell/toolbar icon `(x, y)` coordinates (`ui_animate_spell_icon` `0x4AC88`).
 pub const SPELL_ICON_POSITIONS: [(i32, i32); 26] = [
@@ -585,97 +569,41 @@ pub fn decode_toolbar_button(btn_id: usize) -> Option<ToolbarAction> {
     }
 }
 
-/// Key configuration state (`ui_key_config_dialog` `0x4C6A8`..`ui_show_player_keybindings` `0x4CB58`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyConfigState {
-    pub bindings: [[u8; 10]; 2],
-    pub active_player: usize,
-}
-
-impl Default for KeyConfigState {
-    fn default() -> Self {
-        Self {
-            bindings: [DEFAULT_KEYS_P1, DEFAULT_KEYS_P2],
-            active_player: 0,
+/// Writes a player's keys on `KEYS.GIF` (`0x4CB58`): what there is on the left, and its key on the
+/// right, where it points. The original has keys for going aslant too, and changes keys here
+/// (`0x4C8E8`); here that is the launcher's.
+pub fn draw_keys(fb: &mut Framebuffer, player: usize, keys: &KeyMap) {
+    use Action::*;
+    let title = ["PLAYER 1", "PLAYER 2"][player.min(1)];
+    draw_og_text(fb, 115, 2, 2, title);
+    let actions = [
+        [P1Up, P1Right, P1Down, P1Left, P1Attack1, P1Attack2, P1Attack3, P1Attack4],
+        [P2Up, P2Right, P2Down, P2Left, P2Attack1, P2Attack2, P2Attack3, P2Attack4],
+    ][player.min(1)];
+    const WHAT: [(&str, Option<(i32, i32)>); 8] = [
+        ("NORTH KEY", Some((197, 62))),
+        ("EAST KEY", Some((254, 106))),
+        ("SOUTH KEY", Some((195, 150))),
+        ("WEST KEY", Some((140, 106))),
+        ("SPECIAL 1", Some((140, 91))),
+        ("SPECIAL 2", Some((140, 131))),
+        // The picture has no place for the keys of these.
+        ("SPECIAL 3", None),
+        ("SPECIAL 4", None),
+    ];
+    for (i, (action, (name, at))) in actions.into_iter().zip(WHAT).enumerate() {
+        let (y, key) = (59 + 7 * i as i32, keys.name(action));
+        match at {
+            Some((x, key_y)) => {
+                draw_og_text(fb, 26, y, 0, name);
+                draw_og_text(fb, x, key_y, 0, &key);
+            }
+            None => draw_og_text(fb, 26, y, 0, &format!("{name}: {key}")),
         }
     }
-}
-
-impl KeyConfigState {
-    /// Resets both players' bindings to `DEFAULT_KEYS_P1`/`DEFAULT_KEYS_P2` (`ui_reset_default_keys` `0x4CA88`).
-    pub fn reset_defaults(&mut self) {
-        self.bindings = [DEFAULT_KEYS_P1, DEFAULT_KEYS_P2];
-    }
-
-    /// Rebinds `key_idx` (`0..10`) for `player` (`ui_draw_or_bind_key_entry` `0x4C968`).
-    pub fn bind_key(&mut self, player: usize, key_idx: usize, scancode: u8) {
-        if player < 2 && key_idx < 10 {
-            self.bindings[player][key_idx] = scancode;
-        }
-    }
-
-    /// The keybinding labels for `player` (`ui_show_player_keybindings` `0x4CB58`) with their
-    /// real keys. Blank for the diagonals, which have no key of their own here.
-    pub fn format_player_bindings(&self, player: usize, keys: &KeyMap) -> Vec<String> {
-        use Action::*;
-        let actions = [
-            [P1Up, P1Right, P1Down, P1Left, P1Attack1, P1Attack2],
-            [P2Up, P2Right, P2Down, P2Left, P2Attack1, P2Attack2],
-        ][player.min(1)];
-        let mut lines = vec![String::new(); KEY_ENTRY_LABELS.len()];
-        for (action, i) in actions.into_iter().zip([0, 2, 4, 6, 8, 9]) {
-            lines[i] = format!("{}: {}", KEY_ENTRY_LABELS[i].trim_end(), keys.name(action));
-        }
-        lines
-    }
-
-    /// Returns key-config header text (`ui_draw_key_config_header` `0x4CAC8`).
-    pub fn header_text(mode: usize) -> &'static str {
-        match mode {
-            0 => "KEY CONTROL",
-            1 => "PLAYER 1",
-            2 => "PLAYER 2",
-            _ => "",
-        }
-    }
-
-    /// Left/right panel rects from `KEYS.GIF` (`ui_blit_gif_left_panel` `0x4C884` / `right` `0x4C8B4`).
-    pub fn panel_rects() -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
-        ((22, 50, 113, 162), (129, 50, 295, 162))
-    }
-
-    /// Draws the key config menu box (`ui_draw_key_config_menu` `0x4C7B4`).
-    pub fn draw_menu(fb: &mut Framebuffer) {
-        draw_ui_button(fb, 22, 50, 91, 112, false);
-    }
-
-    /// Handles F1-F5/F10 action in key config dialog (`ui_key_config_dialog` `0x4C6A8` / `ui_edit_player_keys` `0x4C8E8`).
-    pub fn handle_fkey(&mut self, fkey_1_to_10: u8) -> bool {
-        match fkey_1_to_10 {
-            1 => {
-                self.active_player = 0;
-                true
-            }
-            2 => {
-                self.active_player = 0;
-                true
-            }
-            3 => {
-                self.active_player = 1;
-                true
-            }
-            4 => {
-                self.active_player = 1;
-                true
-            }
-            5 => {
-                self.reset_defaults();
-                self.active_player = 0;
-                true
-            }
-            10 => false,
-            _ => true,
-        }
+    let menu = [(ShowP1, "PLAYER 1"), (ShowP2, "PLAYER 2"), (ResetBattleKeys, "SET DEFAULTS"), (CloseKeyScreen, "EXIT")];
+    for (i, (action, name)) in menu.into_iter().enumerate() {
+        draw_og_text(fb, 26, 127 + 7 * i as i32, 0, &format!("{} {name}", keys.name(action)));
     }
 }
 
@@ -956,14 +884,6 @@ mod tests {
         // Group 1 octagon hit test (index 4 centered near (90, 82))
         assert_eq!(hit_test_polygon_buttons(90, 82, 1), Some(4));
 
-        let mut kc = KeyConfigState::default();
-        kc.bind_key(0, 0, 99);
-        assert_eq!(kc.bindings[0][0], 99);
-        assert!(!kc.handle_fkey(10));
-        kc.handle_fkey(5);
-        assert_eq!(kc.bindings[0][0], DEFAULT_KEYS_P1[0]);
-        assert_eq!(kc.format_player_bindings(0, &KeyMap::default())[8], "SPECIAL 1: Z");
-
         let mut src = IndexedSurface::new(32, 32);
         src.pixels[0] = 0x69;
         src.pixels[1] = 7;
@@ -1053,5 +973,47 @@ mod tests {
         assert_eq!(decode_toolbar_button(0), None);
         assert_eq!(decode_toolbar_button(3), None);
         assert_eq!(decode_toolbar_button(17), None);
+    }
+
+    #[test]
+    fn a_message_ends_where_the_box_does() {
+        use crate::shop::fits_notice;
+        assert!(fits_notice("MEET ME AT THE BRIDGE"));
+        assert!(fits_notice(&"A".repeat(21)) && !fits_notice(&"A".repeat(22)));
+        let words = |count| ["WORDS"; 40][..count].join(" ");
+        let most = (1..40).take_while(|&count| fits_notice(&words(count))).last().unwrap();
+        assert!((24..=32).contains(&most), "{most}");
+    }
+
+    /// Pictures to look at, if `SHOW_DIR` says where.
+    #[test]
+    fn keys_and_messages_are_drawn() {
+        let game = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        crate::font::init_og_font(&game);
+        let gif = dl_assets::gif::GifImage::parse(&std::fs::read(game.join("KEYS.GIF")).unwrap()).unwrap();
+        for player in 0..2 {
+            let mut fb = Framebuffer::new(ViewMode::Battle);
+            for (pixel, &index) in fb.pixels.iter_mut().zip(&gif.pixels) {
+                let [r, g, b] = gif.palette[index as usize];
+                *pixel = u32::from_be_bytes([0, r, g, b]);
+            }
+            let bare = fb.pixels.clone();
+            draw_keys(&mut fb, player, &KeyMap::default());
+            assert_ne!(fb.pixels, bare);
+            if player == 1 {
+                show(&fb, "keys-2");
+                crate::shop::draw_message(&mut fb, "MEET ME AT THE BRIDGE. BRING YOUR TROLL, AND LEAVE THE DEMON AT HOME THIS TIME.");
+                show(&fb, "message");
+            } else {
+                show(&fb, "keys-1");
+            }
+        }
+    }
+
+    fn show(fb: &Framebuffer, name: &str) {
+        let Ok(dir) = std::env::var("SHOW_DIR") else { return };
+        let mut out = format!("P6 {} {} 255\n", fb.width, fb.height).into_bytes();
+        out.extend(fb.pixels.iter().flat_map(|pixel| pixel.to_be_bytes()[1..].to_vec()));
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
     }
 }

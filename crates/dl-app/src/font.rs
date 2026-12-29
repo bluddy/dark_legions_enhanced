@@ -38,6 +38,16 @@ pub fn blit_sup1(fb: &mut Framebuffer, from: [i32; 4], to: (i32, i32), solid: bo
 /// Writes a text in the smallest font on as many lines as it takes up to `right` (`0x476BC`).
 /// Returns how many.
 pub fn draw_og_paragraph(fb: &mut Framebuffer, x: i32, y: i32, right: i32, text: &str) -> i32 {
+    lay_out(x, right, text, |letter, at, line| blit_sup1(fb, letter, (at, y + 6 * line), false))
+}
+
+/// On how many lines a text goes, that wide.
+pub fn og_lines(width: i32, text: &str) -> i32 {
+    lay_out(0, width, text, |_, _, _| {})
+}
+
+/// Gives each letter's part of `SUP1.GIF`, how far right it goes, and on which line.
+fn lay_out(x: i32, right: i32, text: &str, mut put: impl FnMut([i32; 4], i32, i32)) -> i32 {
     let (mut at, mut line) = (x, 0);
     for (i, c) in text.bytes().enumerate() {
         let from = match c {
@@ -55,7 +65,7 @@ pub fn draw_og_paragraph(fb: &mut Framebuffer, x: i32, y: i32, right: i32, text:
         };
         if from >= 0 {
             let width = if matches!(c, b'A'..=b'Z' | b'0'..=b'9' | b'.' | b':' | b'?') { 4 } else { 3 };
-            blit_sup1(fb, [from, 150, width, 5], (at, y + 6 * line), false);
+            put([from, 150, width, 5], at, line);
         }
         if c == b'.' {
             at -= 2;

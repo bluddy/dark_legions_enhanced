@@ -94,7 +94,7 @@ use menu::{
 use files::{Files, Kind, Picked};
 use game_over::GameOverState;
 use og_ui::{
-    apply_text_input_char, decode_toolbar_button, hit_test_polygon_buttons, KeyConfigState,
+    apply_text_input_char, decode_toolbar_button, hit_test_polygon_buttons,
     ToolbarAction,
 };
 use renderer::{
@@ -267,9 +267,8 @@ struct PlayingState {
     battle_barren_num: usize,
     battle_last_tick: std::time::Instant,
     battle_camera: BattleCamera,
-    key_cfg: KeyConfigState,
     show_credits: Option<Credits>,
-    show_key_cfg: bool,
+    show_keys_of: Option<usize>,
     show_options: bool,
     /// The volume slider held by the mouse.
     dragged_slider: Option<options::Control>,
@@ -459,7 +458,7 @@ impl PlayingState {
             options::Control::Grid => self.show_grid = !self.show_grid,
             options::Control::Squares => self.squares_enabled = !self.squares_enabled,
             options::Control::Alert => self.alert_enabled = !self.alert_enabled,
-            options::Control::Keys => (self.show_options, self.show_key_cfg) = (false, true),
+            options::Control::Keys => (self.show_options, self.show_keys_of) = (false, Some(self.active_player)),
             // Nothing to set up or switch to without a joystick.
             _ => {}
         }
@@ -503,6 +502,24 @@ impl PlayingState {
             alert: self.alert_enabled,
             music,
             sound,
+        }
+    }
+
+    /// Opens the box for a message to the other player.
+    fn open_chat(&mut self) {
+        if self.net_tx.is_none() {
+            self.notice = Some("CHAT MODE IS ONLY AVAILABLE IN A MODEM GAME.".to_string());
+        } else {
+            self.chat_active = true;
+            self.chat_buf.clear();
+        }
+    }
+
+    /// The other player says something. What is too long for the status line comes in a box.
+    fn hear(&mut self, text: String) {
+        self.status_msg = short_message("PEER", &text);
+        if text.len() > SHORT_MESSAGE {
+            self.to_tell.push_back(text);
         }
     }
 
@@ -728,9 +745,8 @@ impl PlayingState {
             battle_barren_num: 4,
             battle_last_tick: std::time::Instant::now(),
             battle_camera: BattleCamera::default(),
-            key_cfg: KeyConfigState::default(),
             show_credits: None,
-            show_key_cfg: false,
+            show_keys_of: None,
             show_options: false,
             dragged_slider: None,
             anim_enabled: cfg.options.animation,
@@ -1178,7 +1194,7 @@ impl PlayingState {
             || self.spell_picker.is_some()
             || self.inspect_unit_id.is_some()
             || self.show_credits.is_some()
-            || self.show_key_cfg
+            || self.show_keys_of.is_some()
             || self.trap_puzzle.is_some()
     }
 
@@ -1711,13 +1727,14 @@ impl PlayingState {
             return;
         };
         let walk = &self.walk;
+        let mut said = Vec::new();
         // Stop reading once the fight is decided: what follows belongs to the strategic board.
         while !rollback.confirmed().is_over() {
             match t.try_recv() {
                 Ok(Some(NetMessage::BattleInput { battle, packet })) if battle == self.battle_seq => {
                     rollback.receive(packet, |s, i| s.step(walk, [Some(i[0]), Some(i[1])]));
                 }
-                Ok(Some(NetMessage::Chat(txt))) => self.status_msg = format!("PEER: {txt}"),
+                Ok(Some(NetMessage::Chat(txt))) => said.push(txt),
                 Ok(Some(NetMessage::DebugEnd { fight })) if fight == self.battle_seq => {
                     self.debug_stopped = true;
                     break;
@@ -1737,6 +1754,7 @@ impl PlayingState {
             rollback.predicted()
         };
         self.battle = shown.clone();
+        said.into_iter().for_each(|text| self.hear(text));
     }
 
     /// Takes in what the other player has done on the board. Returns whether there was anything.
@@ -1763,7 +1781,7 @@ impl PlayingState {
             }
             // Left over from a fight that has already finished here.
             NetMessage::BattleInput { .. } => {}
-            NetMessage::Chat(txt) => self.status_msg = format!("PEER: {txt}"),
+            NetMessage::Chat(txt) => self.hear(txt),
             other => {
                 // The attacker stands on the move's origin until the battle ends.
                 let attacker = match &other {
@@ -1869,6 +1887,9 @@ impl PlayingState {
                 self.status_msg = "A ZOMBIE RISES!".to_string();
             }
         }
+        if let Some((player, slot)) = dl_sim::movement::decode_unit_id(self.battle_attacker_id) {
+            self.session.see_through(player, slot);
+        }
         self.in_battle = false;
         self.rollback = None;
         self.selected_slot = None;
@@ -1888,6 +1909,16 @@ impl PlayingState {
         } else {
             None
         }
+    }
+}
+
+/// As much of a message as goes on the status line.
+const SHORT_MESSAGE: usize = 48;
+
+fn short_message(who: &str, text: &str) -> String {
+    match text.char_indices().nth(SHORT_MESSAGE) {
+        Some((end, _)) => format!("{who}: {}...", &text[..end]),
+        None => format!("{who}: {text}"),
     }
 }
 
@@ -2920,6 +2951,9 @@ fn main() {
                             options::Control::Music | options::Control::Sound => {
                                 p.dragged_slider = Some(control);
                                 p.drag_slider(ox, &mut cfg.options);
+                                if let Some(a) = p.audio.as_mut().filter(|_| control == options::Control::Sound) {
+                                    a.set_loop(Lasting::Volume, 127);
+                                }
                                 cfg.options = p.options(cfg.options);
                                 let _ = cfg.save_to_file(&launcher_cfg());
                             }
@@ -2994,10 +3028,10 @@ fn main() {
                         }
                         return;
                     }
-                    if p.inspect_unit_id.is_some() || p.show_credits.is_some() || p.show_key_cfg {
+                    if p.inspect_unit_id.is_some() || p.show_credits.is_some() || p.show_keys_of.is_some() {
                         p.inspect_unit_id = None;
                         p.show_credits = None;
-                        p.show_key_cfg = false;
+                        p.show_keys_of = None;
                         window.request_redraw();
                         return;
                     }
@@ -3053,12 +3087,7 @@ fn main() {
                                 4 => {
                                     p.confirm_leave = true;
                                 }
-                                5 if p.net_tx.is_none() => {
-                                    p.notice = Some("CHAT MODE IS ONLY AVAILABLE IN A MODEM GAME.".to_string());
-                                }
-                                5 => {
-                                    p.chat_active = !p.chat_active;
-                                }
+                                5 => p.open_chat(),
                                 6 => {
                                     // One's own army: in a network game, not the one whose turn it is.
                                     let owner = p.local_player.unwrap_or(p.active_player);
@@ -3430,9 +3459,9 @@ fn main() {
                     if p.roster.as_mut().is_some_and(roster::Roster::release) {
                         window.request_redraw();
                     }
-                    if let Some(slider) = p.dragged_slider.take() {
-                        if let Some(a) = &p.audio {
-                            a.play(if slider == options::Control::Sound { "VOLUME.RAW" } else { "BUTTON.RAW" });
+                    if p.dragged_slider.take().is_some() {
+                        if let Some(a) = &mut p.audio {
+                            a.set_loop(Lasting::Volume, 0);
                         }
                         let _ = cfg.save_to_file(&launcher_cfg());
                     }
@@ -3812,12 +3841,17 @@ fn main() {
                                 };
                                 let is_command = cfg.keys.find(&[Group::Chat], code).is_some();
                                 for ch in typed.chars().filter(|c| is_command || !c.is_control()) {
-                                    if apply_text_input_char(&mut p.chat_buf, ch, 48, true) {
+                                    let before = p.chat_buf.len();
+                                    let sent = apply_text_input_char(&mut p.chat_buf, ch, 200, true);
+                                    if p.chat_buf.len() > before && !shop::fits_notice(&p.chat_buf) {
+                                        p.chat_buf.pop();
+                                    }
+                                    if sent {
                                         if !p.chat_buf.is_empty() {
                                             if let Some(t) = p.net_tx.as_mut() {
                                                 let _ = t.send(&NetMessage::Chat(p.chat_buf.clone()));
                                             }
-                                            p.status_msg = format!("CHAT: {}", p.chat_buf);
+                                            p.status_msg = short_message("CHAT", &p.chat_buf);
                                             p.chat_buf.clear();
                                         }
                                         p.chat_active = false;
@@ -3831,7 +3865,7 @@ fn main() {
                                 &[Group::Menu]
                             } else if p.trap_puzzle.is_some() {
                                 &[Group::TrapLock, Group::Menu]
-                            } else if p.show_key_cfg {
+                            } else if p.show_keys_of.is_some() {
                                 &[Group::KeyScreen, Group::Board]
                             } else if p.confirm_menu || p.confirm_end || p.confirm_nova || p.confirm_leave || p.confirm_order.is_some() {
                                 &[Group::Menu, Group::Board]
@@ -3899,22 +3933,20 @@ fn main() {
                                 window.request_redraw();
                                 return;
                             }
-                            if p.show_key_cfg {
-                                let fk = match action {
-                                    Some(Action::ShowP1) => Some(1),
-                                    Some(Action::ShowP2) => Some(3),
+                            if p.show_keys_of.is_some() {
+                                let shown = match action {
+                                    Some(Action::ShowP1) => Some(Some(0)),
+                                    Some(Action::ShowP2) => Some(Some(1)),
                                     Some(Action::ResetBattleKeys) => {
                                         cfg.keys.reset(Group::Battle);
                                         let _ = cfg.save_to_file(&launcher_cfg());
-                                        Some(5)
+                                        Some(p.show_keys_of)
                                     }
-                                    Some(Action::CloseKeyScreen) => Some(10),
+                                    Some(Action::CloseKeyScreen) => Some(None),
                                     _ => None,
                                 };
-                                if let Some(n) = fk {
-                                    if !p.key_cfg.handle_fkey(n) {
-                                        p.show_key_cfg = false;
-                                    }
+                                if let Some(shown) = shown {
+                                    p.show_keys_of = shown;
                                     window.request_redraw();
                                     return;
                                 }
@@ -3937,12 +3969,11 @@ fn main() {
                             }
                             Some(Action::Credits) => {
                                 p.show_credits = if p.show_credits.is_some() { None } else { Some(Credits::roll()) };
-                                p.show_key_cfg = false;
+                                p.show_keys_of = None;
                                 window.request_redraw();
                             }
                             Some(Action::ShowKeys) => {
-                                p.show_key_cfg = !p.show_key_cfg;
-                                p.key_cfg.active_player = p.active_player;
+                                p.show_keys_of = if p.show_keys_of.is_some() { None } else { Some(p.active_player) };
                                 p.show_credits = None;
                                 window.request_redraw();
                             }
@@ -4015,8 +4046,7 @@ fn main() {
                                 }
                             }
                             Some(Action::OpenChat) => {
-                                p.chat_active = true;
-                                p.chat_buf.clear();
+                                p.open_chat();
                                 window.request_redraw();
                             }
                             Some(Action::Yes) if p.confirm_end => {
@@ -4068,9 +4098,9 @@ fn main() {
                                 } else if let Some(roster) = &mut p.roster {
                                     roster.close();
                                     window.request_redraw();
-                                } else if p.show_credits.is_some() || p.show_key_cfg || p.show_options || p.inspect_unit_id.is_some() {
+                                } else if p.show_credits.is_some() || p.show_keys_of.is_some() || p.show_options || p.inspect_unit_id.is_some() {
                                     p.show_credits = None;
-                                    p.show_key_cfg = false;
+                                    p.show_keys_of = None;
                                     p.show_options = false;
                                     p.inspect_unit_id = None;
                                     window.request_redraw();
@@ -4402,8 +4432,6 @@ fn main() {
                                     p.selected_slot,
                                     moves_left,
                                     &p.status_msg,
-                                    p.chat_active,
-                                    &p.chat_buf,
                                 );
                                 if let Some(a) = p.atlas.as_ref() {
                                     for i in 0..13usize {
@@ -4514,7 +4542,7 @@ fn main() {
                                 options::draw(&mut f, &p.options(cfg.options), p.board_speed, pressed);
                             } else if let Some(credits) = &p.show_credits {
                                 credits.render(&mut f, std::time::Instant::now());
-                            } else if p.show_key_cfg {
+                            } else if let Some(shown) = p.show_keys_of {
                                 if let Some(keys) = p.atlas.as_ref().and_then(|a| a.keys_gif.as_ref()) {
                                     let gw = keys.width as usize;
                                     let gh = keys.height as usize;
@@ -4527,18 +4555,11 @@ fn main() {
                                         }
                                     }
                                 } else {
-                                    KeyConfigState::draw_menu(&mut f);
+                                    f.clear(0);
                                 }
-                                let ((_, _, _, _), (rx0, _, _, _)) = KeyConfigState::panel_rects();
-                                font::draw_og_text(&mut f, 24, 24, 1, KeyConfigState::header_text(0));
-                                // Exact 10 Y coordinates from `ui_show_player_keybindings @ 0x4CB58` (`GAP-7`).
-                                const KEY_ENTRY_Y: [i32; 10] = [62, 70, 106, 145, 150, 144, 106, 70, 91, 131];
-                                let shown = p.key_cfg.active_player;
-                                let tx = if shown == 0 { 28 } else { rx0 + 6 };
-                                for (i, line) in p.key_cfg.format_player_bindings(shown, &cfg.keys).iter().enumerate() {
-                                    let ty = KEY_ENTRY_Y.get(i).copied().unwrap_or(40 + (i as i32) * 11);
-                                    font::draw_og_text(&mut f, tx, ty, 0, line);
-                                }
+                                og_ui::draw_keys(&mut f, shown, &cfg.keys);
+                            } else if p.chat_active {
+                                shop::draw_message(&mut f, &p.chat_buf);
                             } else if p.confirm_order.is_some() {
                                 shop::draw_notice(
                                     &mut f,

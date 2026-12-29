@@ -526,6 +526,11 @@ impl<'a> Stage<'a> {
             _ => self.step(player, slot, &stem, &corners(path)),
         }
         self.noisy.clear();
+        // A Seer looks about where it stops (`0x1E204`).
+        let still = self.scene.occupancy[at(to)] == 0 && self.scene.traps[at(to)] == 0;
+        if form == 7 && still && self.sees_unit(player, &unit, to) {
+            self.act(&stem, GAZE[player], 20, player, to, (0, 0));
+        }
         // Whoever attacks is not there yet.
         if self.scene.occupancy[at(to)] == 0 {
             self.change(|scene| scene.occupancy[at(to)] = (player * 100 + slot + 1) as u16);
@@ -1242,7 +1247,7 @@ mod shadow_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::renderer::{render_strategic_og_7x7, render_void, shake};
     use crate::session::GameSession;
@@ -1257,7 +1262,7 @@ mod tests {
     }
 
     /// An open field with one unit each: `(player, form, tile)`. Slots follow the order given.
-    fn field(units: &[(usize, u8, Tile)]) -> GameSession {
+    pub(crate) fn field(units: &[(usize, u8, Tile)]) -> GameSession {
         let bytes = std::fs::read(game_dir().join("SLOT0.QGM")).unwrap();
         let mut board = StrategicBoard::from_saved_game(&dl_assets::save::SavedGame::parse(&bytes).unwrap()).unwrap();
         let grass = (0..=255u8).find(|&t| terrain_class(t) == 1).unwrap();
@@ -1476,6 +1481,19 @@ mod tests {
         assert_eq!(last.puppets.len(), 1);
         assert!(heard(&shots, "SPEC11.RAW"));
         assert_eq!(last.scene.players[1].units[0].x(), 43);
+    }
+
+    #[test]
+    fn a_seer_looks_about_where_it_stops() {
+        for player in 0..2 {
+            let mut session = field(&[(player, 7, (40, 40)), (1 - player, 3, (60, 60))]);
+            walk(&mut session, player, 0, (42, 40));
+            let shots = shots(&mut session, player);
+            let last: Vec<_> = shots.iter().rev().filter(|shot| !shot.puppets.is_empty()).take(GAZE[player].len()).collect();
+            look(&format!("gaze-{player}"), &shots);
+            assert_eq!(last.len(), GAZE[player].len());
+            assert!(last.iter().all(|shot| shot.puppets.len() == 1));
+        }
     }
 
     #[test]

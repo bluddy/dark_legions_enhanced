@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use dl_assets::gif::GifImage;
 use dl_assets::save::{SavedArmy, PLAYER_UNITS_SIZE};
 
-use crate::font::{blit_sup1, draw_og_paragraph, draw_og_text};
+use crate::font::{blit_sup1, draw_og_paragraph, draw_og_text, og_lines};
 use crate::keys::Action;
 use crate::lore::{LORE, NAMES};
 use crate::files::{Files, Kind, Picked};
@@ -208,6 +208,18 @@ pub fn draw_notice(fb: &mut Framebuffer, text: &str, has_choice: bool) {
     } else {
         blit_sup1(fb, [135, 0, 31, 27], (x + 52, y + 70), false);
     }
+}
+
+/// Whether a message still fits the box, and so may be typed (`0x46348`).
+pub fn fits_notice(text: &str) -> bool {
+    text.len() < 200 && text.split(' ').all(|word| word.len() <= 21) && og_lines(94, text) <= 8
+}
+
+/// The box in which a message to the other player is typed (`0x46348`).
+pub fn draw_message(fb: &mut Framebuffer, text: &str) {
+    let (x, y) = NOTICE_AT;
+    blit_sup1(fb, [0, 0, 134, 103], (x, y), true);
+    draw_og_paragraph(fb, x + 16, y + 16, x + 110, text);
 }
 
 /// What the game menu offers.
